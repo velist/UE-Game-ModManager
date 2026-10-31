@@ -64,6 +64,7 @@
 - `Services/Repository/` 完整性判据、包引用与删除判定、回收规划
 - `Services/Paths/` 数据布局、搬移与恢复判定、磁盘空间预检
 - `Services/Persistence/` AtomicFileWriter（文件系统辅助）
+- `Services/Vfs/` VfsPlanBuilder + VfsPlanSerializer + VfsLaunchVerdicts + PathGlob（虚拟加载，见 §4.7）
 - `Services/IXxxQuery.cs` 端口接口（让 Domain 不依赖具体 Service）
 - `Health/` 健康检查报告聚合 + 渲染
 - `Logging/` 结构化日志包装器 + 脱敏
@@ -323,6 +324,27 @@ MOD 和插件按 `PackageKey` 使用独立部署目录。例如，两个包的 `
 主题令牌新增 `RadiusButton = 8`，四个按钮样式（`CyberPrimaryButton` / `CyberSecondaryButton` / `CyberGhostButton` / `CyberCompactButton`）与两处窗口自带模板全部改指它，改一处即全局生效。主窗口、启动中心、设置的二十余个"Border 充当按钮"也统一到 8。
 
 **刻意不动的**是圆形按钮（圆角 = 边长一半，如头像、圆形图标钮）与卡片/图标预览框（`CardRoot`、`GameIconBorder`）：它们不是"圆角矩形按钮"，改成 8 会把圆变方、把卡片外观打散。回归测试按"可点击 + Cursor=Hand + 非正方形 + 名称不含 Card/Icon/Avatar/Badge/Thumbnail"识别按钮角色，并对检查数量设下限防止退化成空转。
+### 4.7 虚拟加载（DeploymentMode.Vfs）
+
+为上古卷轴5、赛博朋克2077 准备的第二种部署方式：游戏目录不动，由独立的 GPL 程序
+[AiVfsLauncher](https://github.com/velist/AiVfsLauncher)（基于 MO2 的 usvfs）在游戏进程里虚拟出 MOD 文件。
+`EngineProfile.DeploymentMode` 默认 `Copy`，**现有游戏一律不受影响**；只有声明为 `Vfs` 的引擎才走这条路。
+
+- **同一份最终视图拆两半**（`VfsPlanBuilder`）：命中 `EngineProfile.VfsRealFilePatterns` 的文件（钩子生效前就要加载的代理 DLL、
+  脚本扩展加载器等）组成 `RealFileView`，照旧走 `DeploymentPlanner` / `DeploymentService` 的复制部署；其余逐文件映射进清单。
+- **逐文件映射、不整目录链接**：仓库按 `{包}/files/{相对名}` 存放，与游戏内路径不一定同构；同一包目录里还可能有冲突败者，
+  整目录链接会让败者"复活"。最终视图每个目标路径只有一个条目，逐条映射的结果与复制部署完全一致，冲突裁决不重写。
+  目标目录在游戏里不存在时，由启动器用骨架目录兜底（usvfs 链接单文件要求父目录已存在）。
+- **新增文件区**：`EngineProfile.VfsCaptureDirectories` 下游戏新建的文件写进 `{OverwritesRoot}/{游戏}/vfs/…`（MO2 的 Overwrite）。
+- **启动**：`LaunchOrchestrator` 在 `LaunchProcess` 步骤改调 `VfsLaunchService`：写 `vfs-plan.json` → 拉起启动器 →
+  报告变成 `running` 即视为游戏已启动。失败时 `VfsLaunchVerdicts` 给出玩家能懂的一句话，并标记 `CanFallbackToCopy` /
+  `SuspectedAntivirus`；`LaunchContext.ForceCopyDeployment` 可让下一次改用复制部署。
+- **打包**：`Build-Installer.ps1` 按固定版本 + SHA256 下载启动器 Release，解压到 `{安装目录}\vfs\`。
+- **测试**：Core 有纯函数单测；`VfsLauncherContractTests` 在设置 `AIVFS_LAUNCHER_DIR`（启动器构建输出目录）时，
+  用真实启动器 + 假游戏验证两个仓库之间的清单契约，否则显示为跳过。
+
+设计与取舍见 [plans/2026-10-31-vfs-deployment-and-load-order.md](../plans/2026-10-31-vfs-deployment-and-load-order.md)。
+
 ### 5. 为什么 IDeploymentBackend 接口在 Core？
 
 下沉到 Core 后，`samples/UEModManager.SampleBackend` 仅引用 Core 即可独立编译，

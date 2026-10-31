@@ -4,8 +4,15 @@ param(
     [string]$Configuration = "Release",
     [string]$InnoPath = "",
     [string]$PublishDirectory = "",
-    [string]$OutputDirectory = ""
+    [string]$OutputDirectory = "",
+    # Offline builds: a local copy of the pinned AiVfsLauncher release zip (still hash-checked).
+    [string]$VfsLauncherZip = ""
 )
+
+# AiVfsLauncher (GPL-3.0, https://github.com/velist/AiVfsLauncher) is a separate program that
+# runs games through MO2's usvfs. Pin the release by version and SHA256; bump both together.
+$VfsLauncherVersion = "v0.1.0"
+$VfsLauncherSha256 = "aa426d594660dbe5656e7828044109499c5ed618aa5a273f3fee21958b73d50a"
 
 # Keep this script ASCII so Windows PowerShell 5.1 can read it without a BOM.
 $ErrorActionPreference = 'Stop'
@@ -101,6 +108,33 @@ if ($builtVersion -ne $expectedVersion) {
     throw "Version mismatch: exe is $builtVersion, expected $expectedVersion. Check $versionSource"
 }
 Write-Host "Exe version verified: $builtVersion" -ForegroundColor Green
+
+# Bundle AiVfsLauncher into {app}\vfs (VfsLaunchService.DefaultLauncherPath).
+$vfsZipName = "AiVfsLauncher-$VfsLauncherVersion-x64.zip"
+$vfsZip = $VfsLauncherZip
+$vfsDownloaded = $false
+if (!$vfsZip) {
+    $vfsZip = Join-Path ([System.IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString("N") + "-" + $vfsZipName)
+    $vfsUrl = "https://github.com/velist/AiVfsLauncher/releases/download/$VfsLauncherVersion/$vfsZipName"
+    Write-Host "Downloading $vfsUrl" -ForegroundColor Yellow
+    Invoke-WebRequest -Uri $vfsUrl -OutFile $vfsZip -UseBasicParsing
+    $vfsDownloaded = $true
+}
+try {
+    $vfsHash = (Get-FileHash -LiteralPath $vfsZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($vfsHash -ne $VfsLauncherSha256) {
+        throw "AiVfsLauncher zip hash mismatch: got $vfsHash, expected $VfsLauncherSha256"
+    }
+    $vfsDir = Join-Path $publishDir "vfs"
+    Expand-Archive -LiteralPath $vfsZip -DestinationPath $vfsDir -Force
+    foreach ($required in @("AiVfsLauncher.exe", "usvfs_x64.dll", "usvfs_proxy_x64.exe", "LICENSE")) {
+        if (!(Test-Path -LiteralPath (Join-Path $vfsDir $required))) { throw "AiVfsLauncher package lacks $required" }
+    }
+    Write-Host "AiVfsLauncher $VfsLauncherVersion bundled (sha256 verified)." -ForegroundColor Green
+}
+finally {
+    if ($vfsDownloaded) { Remove-Item -LiteralPath $vfsZip -Force -ErrorAction SilentlyContinue }
+}
 
 # Keep this independent from the exclusions in the .iss file. Fail visibly if a
 # project edit starts publishing credentials or personal runtime data.

@@ -55,6 +55,23 @@ namespace UEModManager.Models
         public ConflictStrategy ConflictStrategy { get; init; } = ConflictStrategy.FilePath;
 
         /// <summary>
+        /// 部署方式。默认复制；<see cref="DeploymentMode.Vfs"/> 由 AiVfsLauncher 在游戏进程里虚拟出 MOD 文件，
+        /// 游戏目录不动，必须从本程序启动游戏才有 MOD。
+        /// </summary>
+        public DeploymentMode DeploymentMode { get; init; } = DeploymentMode.Copy;
+
+        /// <summary>
+        /// 虚拟加载下仍须真实复制进游戏目录的文件（相对游戏根的通配符，见 PathGlob）：
+        /// 钩子生效前就会被加载的文件，如代理 DLL、脚本扩展加载器本体。
+        /// </summary>
+        public IReadOnlyList<string> VfsRealFilePatterns { get; init; } = [];
+
+        /// <summary>
+        /// 虚拟加载下收集游戏新建文件的目录（相对游戏根，空串为游戏根），对应 MO2 的 Overwrite。
+        /// </summary>
+        public IReadOnlyList<string> VfsCaptureDirectories { get; init; } = [];
+
+        /// <summary>
         /// 共享组件规则：多个 MOD 各带一份、而实际上带一份就够的运行时文件。
         ///
         /// 规则作用于非 MOD 包的条目 —— 那些条目本来就是相对游戏根的文件路径。

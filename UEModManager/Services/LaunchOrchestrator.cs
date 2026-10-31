@@ -11,6 +11,7 @@ using UEModManager.Models;
 using UEModManager.Services.Conflict;
 using UEModManager.Services.Launch;
 using UEModManager.Services.Persistence;
+using UEModManager.Services.Vfs;
 
 namespace UEModManager.Services
 {
@@ -28,7 +29,9 @@ namespace UEModManager.Services
         private readonly DeploymentPlanner _deployPlanner;
         private readonly DeploymentService _deployService;
         private readonly ConflictModuleService _conflictModule;
+        private readonly VfsLaunchService? _vfsLaunch;
         private readonly string _sessionLogDir;
+        private readonly string _vfsWorkRoot;
 
         /// <summary>启动步骤进度变化事件。</summary>
         public event Action<LaunchStep>? StepChanged;
@@ -46,9 +49,10 @@ namespace UEModManager.Services
             ResolvedViewBuilder viewBuilder,
             DeploymentPlanner deployPlanner,
             DeploymentService deployService,
-            ConflictModuleService conflictModule)
+            ConflictModuleService conflictModule,
+            VfsLaunchService vfsLaunch)
             : this(logger, gameConfig, profileService, viewBuilder, deployPlanner,
-                deployService, conflictModule, AppPaths.LaunchSessionsDirectory)
+                deployService, conflictModule, AppPaths.LaunchSessionsDirectory, vfsLaunch)
         {
         }
 
@@ -61,7 +65,8 @@ namespace UEModManager.Services
             DeploymentPlanner deployPlanner,
             DeploymentService deployService,
             ConflictModuleService conflictModule,
-            string sessionLogDirectory)
+            string sessionLogDirectory,
+            VfsLaunchService? vfsLaunch = null)
         {
             _logger = logger;
             _gameConfig = gameConfig;
@@ -70,8 +75,11 @@ namespace UEModManager.Services
             _deployPlanner = deployPlanner;
             _deployService = deployService;
             _conflictModule = conflictModule;
+            _vfsLaunch = vfsLaunch;
 
             _sessionLogDir = sessionLogDirectory;
+            // 清单与报告放在启动记录旁边，测试注入的目录同样隔离它们。
+            _vfsWorkRoot = Path.Combine(sessionLogDirectory, "vfs");
             AppPaths.TryEnsureDirectory(_sessionLogDir);
         }
 
@@ -90,7 +98,8 @@ namespace UEModManager.Services
                 ProfileName = profile?.Name ?? "默认",
                 GameRootPath = config.GamePath ?? "",
                 ExecutablePath = FindExecutable(config),
-                WorkingDirectory = config.GamePath ?? ""
+                WorkingDirectory = config.GamePath ?? "",
+                DeploymentMode = _gameConfig.CurrentEngineProfile.DeploymentMode
             };
         }
 
@@ -183,7 +192,11 @@ namespace UEModManager.Services
 
         private sealed class LaunchPreparation
         {
+            /// <summary>要真实复制部署的视图。虚拟加载时只含必须真实存在的文件。</summary>
             public ResolvedView? View { get; set; }
+
+            /// <summary>虚拟加载的映射清单；复制部署时为 null。</summary>
+            public VfsPlanDocument? VfsPlan { get; set; }
         }
 
         private async Task<bool> ExecuteStepAsync(LaunchStep step, LaunchContext context, LaunchSession session, LaunchPreparation preparation)
@@ -195,7 +208,9 @@ namespace UEModManager.Services
                 LaunchStepType.BuildResolvedView => await BuildView(step, context, session, preparation),
                 LaunchStepType.Deploy => await DeployIfNeeded(step, preparation),
                 LaunchStepType.ConflictCheck => await CheckConflicts(step, context),
-                LaunchStepType.LaunchProcess => LaunchProcess(step, context, session),
+                LaunchStepType.LaunchProcess => context.UsesVirtualDeployment
+                    ? await LaunchVirtualAsync(step, session, preparation)
+                    : LaunchProcess(step, context, session),
                 _ => true
             };
         }
@@ -228,6 +243,18 @@ namespace UEModManager.Services
             preparation.View = view;
             context.ResolvedViewHash = view.ViewHash;
             session.ViewHash = view.ViewHash;
+            session.UsedVirtualDeployment = context.UsesVirtualDeployment;
+
+            if (context.UsesVirtualDeployment)
+            {
+                // 同一份最终视图拆两半：钩子前就要加载的文件照旧走复制部署（事务、回滚、崩溃恢复不变），
+                // 其余交给启动器虚拟出来。上次复制进游戏目录、这次改为虚拟的文件，会被部署步骤按托管清单移除。
+                var split = VfsPlanBuilder.Build(CreateVfsRequest(view, context));
+                preparation.View = split.RealFileView;
+                preparation.VfsPlan = split.Plan;
+                _logger.LogInformation("VFS split: {Virtual} virtual, {Real} real files",
+                    split.VirtualEntries.Count, split.RealFileView.Entries.Count);
+            }
 
                 var eval = LaunchStepEvaluator.EvaluateBuildView(view.TotalEntries);
             step.Message = eval.Message;
@@ -284,6 +311,52 @@ namespace UEModManager.Services
                 step.Status = LaunchStepStatus.Warning;
 
             return eval.Passed;
+        }
+
+        private VfsPlanRequest CreateVfsRequest(ResolvedView view, LaunchContext context)
+        {
+            var engine = _gameConfig.CurrentEngineProfile;
+            // 按游戏收集，所有方案共用一个新增文件区（与 MO2 的 Overwrite 一致）。
+            var captureBase = Path.Combine(AppPaths.OverwritesRoot,
+                Security.PathSanitizer.SanitizeSegment(context.GameName), "vfs");
+            var captures = engine.VfsCaptureDirectories
+                .Select(rel => new VfsCaptureRoot(rel,
+                    Path.Combine(captureBase, string.IsNullOrEmpty(rel) ? "_root" : rel)))
+                .ToList();
+            foreach (var capture in captures)
+                Directory.CreateDirectory(capture.StorageDirectory);
+
+            return new VfsPlanRequest
+            {
+                View = view,
+                InstanceName = VfsPlanBuilder.MakeInstanceName(context.GameName, context.ProfileId),
+                Launch = new VfsLaunchSpec(context.ExecutablePath, context.LaunchArguments, context.WorkingDirectory),
+                RealFilePatterns = engine.VfsRealFilePatterns,
+                CaptureRoots = captures,
+                LogFile = Path.Combine(AppPaths.LogsDirectory, "vfs-launcher.log"),
+            };
+        }
+
+        private async Task<bool> LaunchVirtualAsync(LaunchStep step, LaunchSession session, LaunchPreparation preparation)
+        {
+            if (_vfsLaunch == null)
+                throw new InvalidOperationException("未注册虚拟加载服务");
+            var plan = preparation.VfsPlan ?? throw new InvalidOperationException("尚未生成虚拟加载清单");
+
+            var handle = await _vfsLaunch.StartAsync(plan, Path.Combine(_vfsWorkRoot, plan.InstanceName));
+            session.CanFallbackToCopy = handle.Verdict.CanFallbackToCopy;
+            session.SuspectedAntivirus = handle.Verdict.SuspectedAntivirus;
+
+            if (!handle.Verdict.GameStarted)
+            {
+                step.Message = handle.Verdict.PlayerMessage;
+                return false;
+            }
+
+            session.ProcessId = handle.Report?.RootProcessId;
+            step.Message = session.ProcessId is { } pid ? $"PID {pid}" : "已启动";
+            _logger.LogInformation("Game launched via VFS: PID {Pid}, {Path}", session.ProcessId, session.ExecutablePath);
+            return true;
         }
 
         private bool LaunchProcess(LaunchStep step, LaunchContext context, LaunchSession session)
