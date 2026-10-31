@@ -374,6 +374,18 @@ MOD 和插件按 `PackageKey` 使用独立部署目录。例如，两个包的 `
 路径/可执行文件的自动探测关键词另见 `Views/GamePathDialog.xaml.cs`
 （`gameKeywords` 与 `GetGameKeywords`）和 `GameConfigService.AutoDetectExecutable`。
 
+**只认固定目录的游戏（上古卷轴5、赛博朋克2077）**另在 `EngineProfile` 上声明：
+
+| 属性 | 作用 |
+|---|---|
+| `RootLayout` | 导入规则（Core `GameRootLayouts`）：每个文件记相对游戏根的路径，包标 `PreservesInstallLayout`，部署不套包目录（`DeploymentTargetPathBuilder.IsGameRootRelative`）；导入时不问安装目录 |
+| `GameRootExecutable` | 主程序相对游戏根的位置。"游戏路径"记游戏根，路径对话框用 `GameRootLocator` 从玩家选的任意子目录认回游戏根 |
+| `DeploymentMode` / `VfsRealFilePatterns` / `VfsCaptureDirectories` | 虚拟加载，见 §4.7 |
+| `PreferredLaunchExecutables` | 存在时优先启动（SKSE 加载器） |
+| `ManagesSkyrimPlugins` | 启动前生成 plugins.txt 并检查前置（`SkyrimPluginsService`） |
+
+端到端测试见 `SkyrimInstallEndToEndTests`、`Cyberpunk2077InstallEndToEndTests`。
+
 > **不要再造 Adapter 抽象。** 2026-07 之前存在一套 `IHostAdapter` + `HostAdapterRegistry`
 > 扩展点，文档承诺"新增游戏 = 新增 Adapter 类，核心代码零改动"，但**全部 14 个接口成员
 > 生产调用点为 0**：注册表只被存进 `MainViewModel` 的字段就再没被调用过。第三方照文档写出的

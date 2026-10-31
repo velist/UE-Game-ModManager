@@ -96,6 +96,9 @@ namespace UEModManager.Services
         /// </summary>
         private EngineProfile EngineConfig => EngineProfile.Get(_gameConfig.CurrentEngineType);
 
+        /// <summary>当前游戏按游戏根布局导入：文件落点由导入规则决定，不需要玩家填安装目录。</summary>
+        public bool UsesGameRootLayout => EngineConfig.RootLayout != null;
+
         // ─── 主导入入口 ───
 
         /// <summary>
@@ -156,6 +159,14 @@ namespace UEModManager.Services
                 }
 
                 var kind = ImportFileKindClassifier.Classify(filePath, EngineConfig.DirectImportExtensions);
+                if (EngineConfig.RootLayout is { } layout
+                    && kind is not (ImportFileKind.Compressed or ImportFileKind.NotAMod))
+                {
+                    // 散文件（单个 .esp / .archive）同样按游戏根布局决定落点。
+                    await ImportRootLayoutAsync([filePath], IOPath.GetDirectoryName(filePath)!,
+                        IOPath.GetFileNameWithoutExtension(filePath), filePath, layout, results);
+                    return results;
+                }
                 switch (kind)
                 {
                     case ImportFileKind.Compressed:
@@ -468,7 +479,8 @@ namespace UEModManager.Services
 
         private Task<PackageImportResult> ImportFilesAsPackageAsync(
             string packageName, List<string> files, string tempDir, string sourcePath,
-            string? targetRootPath = null, bool keepDirectoryStructure = false, PackageKind? kindOverride = null)
+            string? targetRootPath = null, bool keepDirectoryStructure = false, PackageKind? kindOverride = null,
+            IReadOnlyDictionary<string, string>? explicitTargets = null)
         {
             return ImportWithCompensationAsync(packageName, async () =>
             {
@@ -482,11 +494,13 @@ namespace UEModManager.Services
                     Tags = new List<string> { DetectCategory(packageName) },
                     HostGameName = gameName,
                     ImportSourcePath = sourcePath,
-                    TargetRootPath = kind == PackageKind.Mod ? null : NormalizeTargetRootPath(targetRootPath),
+                    TargetRootPath = kind == PackageKind.Mod || explicitTargets != null
+                        ? null : NormalizeTargetRootPath(targetRootPath),
                     // 保留目录结构的导入（文件夹 / 压缩包整体导入的产物）：
                     // RelativeTargetPath 就是相对游戏根的安装位置，裸文件名即必须在游戏根。
                     // 部署时不得再套包目录，否则 UE4SS / CSharpLoader 的代理 DLL 会被关进子目录。
-                    PreservesInstallLayout = keepDirectoryStructure,
+                    // 游戏根布局导入（explicitTargets）同理，连 MOD 包也相对游戏根。
+                    PreservesInstallLayout = keepDirectoryStructure || explicitTargets != null,
                 };
 
                 long totalSize = 0;
@@ -509,9 +523,11 @@ namespace UEModManager.Services
 
                 foreach (var file in files)
                 {
-                    var relativePath = keepDirectoryStructure
-                        ? ArchiveTargetPathResolver.Resolve(file, tempDir, true, commonPrefix)
-                        : IOPath.GetFileName(file);
+                    var relativePath = explicitTargets != null
+                        ? explicitTargets[file]
+                        : keepDirectoryStructure
+                            ? ArchiveTargetPathResolver.Resolve(file, tempDir, true, commonPrefix)
+                            : IOPath.GetFileName(file);
                     relativePath = ArchiveTargetPathResolver.NormalizeGameRelativePath(relativePath);
                     if (string.IsNullOrWhiteSpace(relativePath)) continue;
 
@@ -675,6 +691,12 @@ namespace UEModManager.Services
             List<string> keptFiles, string rootDirectory, string archiveName, string sourcePath,
             string? targetRootPath, List<PackageImportResult> results)
         {
+            if (EngineConfig.RootLayout is { } layout)
+            {
+                await ImportRootLayoutAsync(keptFiles, rootDirectory, archiveName, sourcePath, layout, results);
+                return;
+            }
+
             var usedPackageNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var units = ArchiveImportUnitResolver.Partition(keptFiles, rootDirectory);
             var multiUnit = units.Count > 1 || (units.Count == 1 && units[0].Name != ArchiveImportUnitResolver.RootUnitName);
@@ -800,6 +822,50 @@ namespace UEModManager.Services
                     packageName, unclaimed, rootDirectory, sourcePath, targetRootPath,
                     keepDirectoryStructure: true, kindOverride: KindForPayload(unclaimed)));
             }
+        }
+
+        /// <summary>
+        /// 游戏根布局的游戏（上古卷轴5、赛博朋克2077）：整个输入就是一个 MOD，
+        /// 每个文件按 <see cref="RootLayoutImportPlanner"/> 算出相对游戏根的位置。
+        /// 带安装向导（FOMOD）或 REDmod 的输入整体拒绝：选项决定装哪些文件，全装进去比不装更糟。
+        /// </summary>
+        private async Task ImportRootLayoutAsync(
+            IReadOnlyList<string> files, string rootDirectory, string name, string sourcePath,
+            RootLayoutRules layout, List<PackageImportResult> results)
+        {
+            var plan = RootLayoutImportPlanner.Plan(
+                files.Select(f => IOPath.GetRelativePath(rootDirectory, f)).ToList(), layout);
+
+            if (plan.Refusal != RootLayoutRefusal.None)
+            {
+                _logger.LogWarning("导入 {Name} 被拒绝: {Reason}，跳过 {Skipped} 个文件", name, plan.Refusal, plan.Skipped.Count);
+                results.Add(new PackageImportResult
+                {
+                    Success = false,
+                    ErrorMessage = plan.Refusal switch
+                    {
+                        RootLayoutRefusal.FomodInstaller => UiText.Interpolate(
+                            $"“{name}”带安装向导（FOMOD），测试版还不支持。请到 MOD 页面下载手动安装版本，或解压后只把需要的选项文件夹拖进来。"),
+                        RootLayoutRefusal.RedMod => UiText.Interpolate(
+                            $"“{name}”是 REDmod 格式，测试版还不支持。请下载这个 MOD 的普通版本（不带 REDmod 的）。"),
+                        _ => UiText.Interpolate($"“{name}”里没有认出能放进游戏的文件。"),
+                    }
+                });
+                return;
+            }
+
+            if (plan.Skipped.Count > 0)
+            {
+                _logger.LogInformation("导入 {Name}: 跳过 {Count} 个不属于游戏的文件，例如 {Examples}",
+                    name, plan.Skipped.Count, string.Join(", ", plan.Skipped.Take(5)));
+            }
+
+            var targets = plan.Files.ToDictionary(
+                f => IOPath.Combine(rootDirectory, f.SourceRelativePath), f => f.TargetRelativePath,
+                StringComparer.OrdinalIgnoreCase);
+            results.Add(await ImportFilesAsPackageAsync(
+                EnsureUniquePackageKey(name), [.. targets.Keys], rootDirectory, sourcePath,
+                kindOverride: plan.Kind, explicitTargets: targets));
         }
 
         /// <summary>非 MOD 载荷的包类型，规则见 <see cref="PackageKindDetector.ClassifyPayload"/>。</summary>

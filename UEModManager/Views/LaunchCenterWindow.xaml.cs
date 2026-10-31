@@ -249,6 +249,13 @@ namespace UEModManager.Views
                 ProgressText.Text = UiText.Get("正在启动...");
                 var session = await _vm.LaunchGameAsync();
 
+                if (session is { Success: false, UsedVirtualDeployment: true, CanFallbackToCopy: true }
+                    && OfferCopyFallback(session))
+                {
+                    ProgressText.Text = UiText.Get("正在用复制方式启动...");
+                    session = await _vm.LaunchGameAsync(forceCopyDeployment: true);
+                }
+
                 if (session != null)
                 {
                     RebuildCheckList();
@@ -262,6 +269,33 @@ namespace UEModManager.Views
                     }
                 }
             }, null, UiText.Get("启动游戏"));
+        }
+
+        /// <summary>
+        /// 虚拟加载失败时问玩家要不要这次改用复制方式启动。疑似被杀毒软件拦截时，同时说明怎么加白名单，
+        /// 免得玩家以后每次都只能走复制。
+        /// </summary>
+        private bool OfferCopyFallback(Models.LaunchSession session)
+        {
+            var message = new System.Text.StringBuilder();
+            message.AppendLine(session.Steps.LastOrDefault(s => s.Status == Models.LaunchStepStatus.Failed)?.Message
+                               ?? session.FailureReason ?? UiText.Get("MOD 加载失败。"));
+            message.AppendLine();
+            if (session.SuspectedAntivirus)
+            {
+                var vfsFolder = System.IO.Path.Combine(AppContext.BaseDirectory, "vfs");
+                message.AppendLine(UiText.Get(
+                    "MOD 加载组件需要注入游戏进程，部分杀毒软件会误拦。可以把这个文件夹加入杀毒软件的信任区（白名单）后重试："));
+                message.AppendLine(vfsFolder);
+                message.AppendLine();
+            }
+            message.AppendLine(UiText.Get(
+                "也可以这次改用复制方式启动：MOD 文件会复制进游戏目录，占用更多空间，游戏目录也不再保持原样。下次正常启动时会自动清理。"));
+            message.AppendLine();
+            message.Append(UiText.Get("要改用复制方式启动吗？"));
+
+            return CyberMessageBox.Show(this, message.ToString(), UiText.Get("MOD 加载被拦住了"),
+                MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
         }
 
         private void ShowHistory_Click(object sender, MouseButtonEventArgs e)

@@ -15,6 +15,10 @@ namespace UEModManager.Models
         /// 民间俗称"暗黑 4 引擎"，特征：MPQ 打包 + JSON/XML 数据 + .stl/.meta/.d4a 等专属二进制 + Config.wtf 启动配置。
         /// </summary>
         Diablo4Engine,
-        Unknown
+        Unknown,
+        /// <summary>CD Projekt RED 的引擎（赛博朋克2077）。追加在末尾，不改变已有取值。</summary>
+        REDengine,
+        /// <summary>Bethesda 的 Creation Engine（上古卷轴5 特别版）。</summary>
+        CreationEngine
     }
 }

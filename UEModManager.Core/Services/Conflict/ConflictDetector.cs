@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using UEModManager.Models;
+using UEModManager.Services.DeploymentPlanning;
 
 namespace UEModManager.Services.Conflict
 {
@@ -142,6 +143,8 @@ namespace UEModManager.Services.Conflict
                 var targetRootPath = entry.TargetRootPath ?? package.TargetRootPath ?? "";
                 return Path.Combine(gamePath, targetRootPath, artifact.RelativeTargetPath);
             }
+            if (DeploymentTargetPathBuilder.IsGameRootRelative(package))
+                return Path.Combine(gamePath, artifact.RelativeTargetPath);
             return Path.Combine(modPath, artifact.RelativeTargetPath);
         }
 
