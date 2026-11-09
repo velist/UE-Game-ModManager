@@ -163,6 +163,14 @@ namespace UEModManager.Services
             }
         }
 
+        /// <summary>REFramework 的配置文件还不存在（装好后从没运行过）。</summary>
+        public bool ConfigMissing()
+        {
+            var gameRoot = _gameConfig.CurrentGamePath;
+            return !string.IsNullOrWhiteSpace(gameRoot) && Directory.Exists(gameRoot)
+                && !File.Exists(Path.Combine(gameRoot, REFrameworkLoader.ConfigFileName));
+        }
+
         private async Task DownloadFileAsync(
             string url, bool octetStream, string target, long expectedSize,
             IProgress<double>? progress, CancellationToken cancellationToken)

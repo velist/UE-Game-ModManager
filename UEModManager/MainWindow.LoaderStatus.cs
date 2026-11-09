@@ -89,6 +89,11 @@ namespace UEModManager
                     }
 
                     if (managed != null && _latestLoaderRelease == null) _ = LookUpLatestLoaderAsync(service);
+
+                    // 网盘下载后拖进来装的：REFramework 还没运行过（没有配置文件）时替玩家打开松散文件加载。
+                    // 已有配置说明玩家运行过、可能自己关了，不去改它。
+                    if (managed != null && service.ConfigMissing() && service.EnableLooseFileLoader())
+                        _logger?.LogInformation("REFramework 首次安装，已打开 LooseFileLoader");
                     break;
             }
         }
@@ -130,6 +135,35 @@ namespace UEModManager
             RefreshLoaderStatus();
         }
 
+        /// <summary>
+        /// 国内网络常连不上 GitHub：备用一份放在百度网盘（REFramework 是 MIT 协议，随包附许可证）。
+        /// 网盘没法程序化下载，只能打开链接让玩家下载后拖进来 —— 拖进来的压缩包走同一条导入流水线，
+        /// 带着 reframework_revision.txt，照样被识别为管理器装的 REFramework。
+        /// </summary>
+        private const string LoaderNetdiskUrl = "https://pan.baidu.com/s/1vyP-0xwVYT1la9ksQFRC7A?pwd=6679";
+        private const string LoaderNetdiskCode = "6679";
+
+        private void OfferNetdiskFallback(string reason)
+        {
+            var choice = CyberMessageBox.Show(this,
+                UiText.Interpolate($"{reason}\n\n可以改从百度网盘下载（提取码 {LoaderNetdiskCode}，已自动带上）：下载里面的 REFramework 压缩包后，直接拖进管理器窗口即可，不用解压。"),
+                UiText.Get("安装 REFramework"), MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                yesText: UiText.Get("打开网盘"), noText: UiText.Get("取消"));
+            if (choice != MessageBoxResult.Yes) return;
+
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = LoaderNetdiskUrl, UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "打开网盘链接失败");
+                CyberMessageBox.Show(this,
+                    UiText.Interpolate($"无法打开浏览器，请手动复制此链接访问：\n\n{LoaderNetdiskUrl}"),
+                    UiText.Get("安装 REFramework"), MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+
         private void LoaderLater_Click(object sender, RoutedEventArgs e)
         {
             _loaderDismissedForGame = _gameConfig.CurrentGameName;
@@ -150,9 +184,7 @@ namespace UEModManager
                 var release = _latestLoaderRelease ?? await service.GetLatestReleaseAsync();
                 if (release == null)
                 {
-                    CyberMessageBox.Show(this,
-                        UiText.Get("连不上 GitHub，查不到 REFramework 的最新版本。请检查网络后再试，或手动从 github.com/praydog/REFramework-nightly 下载 REFramework.zip 拖进管理器导入。"),
-                        UiText.Get("安装 REFramework"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                    OfferNetdiskFallback(UiText.Get("连不上 GitHub，查不到 REFramework 的最新版本。"));
                     return;
                 }
                 _latestLoaderRelease = release;
@@ -175,8 +207,7 @@ namespace UEModManager
                 catch (InvalidOperationException ex)
                 {
                     _logger?.LogWarning(ex, "下载 REFramework 失败");
-                    CyberMessageBox.Show(this, ex.Message, UiText.Get("安装 REFramework"),
-                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    OfferNetdiskFallback(UiText.Get("从 GitHub 下载 REFramework 失败，可能是网络连不上 GitHub。"));
                     return;
                 }
 
