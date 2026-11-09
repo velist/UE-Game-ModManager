@@ -143,6 +143,18 @@ public class EngineDetectorTests
         Assert.Equal(EngineType.Diablo4Engine, EngineDetector.Detect(dir, file, dirGlob));
     }
 
+    // ─── RAGE（GTA5） ───
+
+    [Theory]
+    [InlineData("GTA5.exe")]
+    [InlineData("GTA5_Enhanced.exe")]
+    [InlineData("x64a.rpf")]
+    public void Detect_Rage_Gta5Files(string marker)
+    {
+        var (dir, file, dirGlob) = Probes(files: new HashSet<string> { marker });
+        Assert.Equal(EngineType.RageEngine, EngineDetector.Detect(dir, file, dirGlob));
+    }
+
     // ─── 优先级 ───
 
     [Fact]

@@ -81,6 +81,24 @@ namespace UEModManager.Models
                 [],
                 ["xinput1_3.dll", "d3d11.dll", "d3d12.dll", "dinput8.dll", "winmm.dll", "dsound.dll"])
         ];
+        /// <summary>
+        /// GTA5 的共享组件：几乎每个 ASI / 脚本 MOD 都顺手带一份 ScriptHookV、ASI 加载器或 SHVDN，
+        /// 它们是同一个运行时，不该报成 MOD 之间的冲突。
+        /// </summary>
+        public static readonly SharedComponentRule[] Gta5SharedComponentRules =
+        [
+            new("ScriptHookV 运行时",
+                [],
+                ["scripthookv.dll", "dinput8.dll"]),
+            new("ScriptHookVDotNet 运行时",
+                [],
+                ["scripthookvdotnet.asi", "scripthookvdotnet.ini", "scripthookvdotnet2.dll", "scripthookvdotnet3.dll",
+                 "scripthookvdotnet2.xml", "scripthookvdotnet3.xml"]),
+            new("RAGENativeUI / LemonUI",
+                [],
+                ["ragenativeui.dll", "lemonui.shvdn2.dll", "lemonui.shvdn3.dll", "nativeui.dll"])
+        ];
+
         /// <summary>文件分组优先级扩展名，靠前的优先作为组名。</summary>
         public string[] GroupPriorityExtensions { get; init; } = [];
 
@@ -169,6 +187,24 @@ namespace UEModManager.Models
                 GroupPriorityExtensions = new[] { ".mpq", ".json", ".stl" }
             },
 
+            // GTA5 的布局规则见 Core 的 Gta5ModLayout：所有 MOD 都是相对游戏根的插件包
+            // （ASI / ScriptHookV 进游戏根、SHVDN 脚本进 scripts/、mods/ 文件夹原样），不往 MOD 目录里套包目录。
+            // GTA5 的导入整条绕开通用分组，扩展名表只用来标出资源容器 .rpf（只接受 mods/ 里的副本）；
+            // .asi / .dll 不能列进来，否则会被标成"MOD 资源"而不是插件载荷。
+            // MOD 目录取 mods（OpenIV 的 mods 文件夹），只用来满足"每个游戏都有 MOD 目录"的配置要求。
+            [EngineType.RageEngine] = new EngineProfile
+            {
+                DisplayName = "RAGE",
+                ModFileExtensions = new HashSet<string> { ".rpf" },
+                BinaryModExtensions = new HashSet<string> { ".rpf" },
+                DirectImportExtensions = new HashSet<string>(),
+                FileDialogFilter = "MOD文件|*.zip;*.rar;*.7z;*.asi;*.dll;*.cs;*.vb|所有文件|*.*",
+                DefaultModPathPatterns = new[] { UEModManager.Services.Import.Gta5ModLayout.ModsDirectory },
+                ConflictStrategy = ConflictStrategy.FilePath,
+                SharedComponentRules = Gta5SharedComponentRules,
+                GroupPriorityExtensions = new[] { ".asi", ".dll" }
+            },
+
             [EngineType.Unknown] = new EngineProfile
             {
                 DisplayName = "通用",
@@ -204,6 +240,7 @@ namespace UEModManager.Models
                 "godot" => EngineType.Godot,
                 "decima" => EngineType.Decima,
                 "diablo4engine" or "diablo4" or "d4engine" or "d4" or "暗黑4引擎" or "暗黑 4 引擎" => EngineType.Diablo4Engine,
+                "rageengine" or "rage" => EngineType.RageEngine,
                 _ => EngineType.Unknown
             };
         }

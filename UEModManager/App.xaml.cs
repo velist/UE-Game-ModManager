@@ -321,6 +321,7 @@ namespace UEModManager
                     services.AddSingleton<RepositoryReclaimService>();
                     services.AddSingleton<PackageImportService>();
                     services.AddSingleton<REFrameworkService>();
+                    services.AddSingleton<Gta5OnlineSafetyService>();
                     services.AddSingleton<DataMigrationService>();
                     services.AddSingleton<AvatarLocationMigrator>();
 

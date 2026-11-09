@@ -123,7 +123,7 @@ namespace UEModManager.Views
         /// RE 引擎的插件/配置不需要玩家填安装目录：.lua 进 reframework/autorun/、natives/ 原样进游戏根，
         /// 由导入服务按 ReEngineModLayout 定位。默认值 Binaries/Win64 是 UE 的目录，填进去反而装错。
         /// </summary>
-        private bool LayoutDecidesTargetPath => _gameConfig.CurrentEngineType == EngineType.REEngine;
+        private bool LayoutDecidesTargetPath => _gameConfig.CurrentEngineType is EngineType.REEngine or EngineType.RageEngine;
 
         private void UpdateTargetPathPanel()
         {

@@ -102,6 +102,17 @@ namespace UEModManager.Services
         /// </summary>
         private bool IsReEngine => _gameConfig.CurrentEngineType == EngineType.REEngine;
 
+        /// <summary>
+        /// 当前游戏是 GTA5（RAGE 引擎）：安装位置由 <see cref="Gta5ModLayout"/> 决定 ——
+        /// 一次导入一个插件包，文件按相对游戏根的位置原样落盘（ASI / ScriptHookV 进游戏根，
+        /// 脚本进 scripts/，mods/ 文件夹原样）；.oiv、替换原版的 .rpf、dlcpacks 拒收。
+        /// </summary>
+        private bool IsGta5 => _gameConfig.CurrentEngineType == EngineType.RageEngine;
+
+        /// <summary>解压 / 文件夹产物的筛选：GTA5 额外保留 RAGEPluginHook.exe。</summary>
+        private bool ShouldImportExtracted(string filePath)
+            => IsGta5 ? Gta5ModLayout.ShouldImport(filePath) : ArchiveImportPolicy.ShouldImport(filePath);
+
         // ─── 主导入入口 ───
 
         /// <summary>
@@ -170,6 +181,12 @@ namespace UEModManager.Services
                         ErrorMessage = UiText.Interpolate(
                             $"“{IOPath.GetFileName(filePath)}”是单个游戏资源文件，缺少 natives 目录结构，装进去游戏也读不到。请导入这个 MOD 的整个压缩包或文件夹")
                     });
+                    return results;
+                }
+
+                if (IsGta5)
+                {
+                    results = await ImportGta5FileAsync(filePath, targetRootPath);
                     return results;
                 }
 
@@ -440,7 +457,7 @@ namespace UEModManager.Services
                 long droppedBytes = 0;
                 foreach (var candidate in allFiles)
                 {
-                    if (ArchiveImportPolicy.ShouldImport(candidate))
+                    if (ShouldImportExtracted(candidate))
                     {
                         keptFiles.Add(candidate);
                     }
@@ -492,7 +509,8 @@ namespace UEModManager.Services
 
         private Task<PackageImportResult> ImportFilesAsPackageAsync(
             string packageName, List<string> files, string tempDir, string sourcePath,
-            string? targetRootPath = null, bool keepDirectoryStructure = false, PackageKind? kindOverride = null)
+            string? targetRootPath = null, bool keepDirectoryStructure = false, PackageKind? kindOverride = null,
+            IReadOnlyDictionary<string, string>? installPaths = null)
         {
             return ImportWithCompensationAsync(packageName, async () =>
             {
@@ -507,7 +525,7 @@ namespace UEModManager.Services
                     HostGameName = gameName,
                     ImportSourcePath = sourcePath,
                     // RE 的非 MOD 载荷一律相对游戏根（natives/、reframework/ 自带位置），不接受另填的安装目录。
-                    TargetRootPath = kind == PackageKind.Mod || IsReEngine ? null : NormalizeTargetRootPath(targetRootPath),
+                    TargetRootPath = kind == PackageKind.Mod || IsReEngine || IsGta5 ? null : NormalizeTargetRootPath(targetRootPath),
                     // 保留目录结构的导入（文件夹 / 压缩包整体导入的产物）：
                     // RelativeTargetPath 就是相对游戏根的安装位置，裸文件名即必须在游戏根。
                     // 部署时不得再套包目录，否则 UE4SS / CSharpLoader 的代理 DLL 会被关进子目录。
@@ -539,7 +557,13 @@ namespace UEModManager.Services
                         ? ArchiveTargetPathResolver.Resolve(file, tempDir, true, commonPrefix)
                         : IOPath.GetFileName(file);
 
-                    if (IsReEngine)
+                    // 布局规则已经给出了相对游戏根的安装位置（GTA5），不再走通用推断
+                    if (installPaths != null)
+                    {
+                        if (!installPaths.TryGetValue(file, out var planned)) continue;
+                        relativePath = planned;
+                    }
+                    else if (IsReEngine)
                     {
                         if (keepDirectoryStructure)
                         {
@@ -688,7 +712,7 @@ namespace UEModManager.Services
             var results = new List<PackageImportResult>();
 
             var keptFiles = Directory.EnumerateFiles(folderPath, "*.*", SearchOption.AllDirectories)
-                .Where(ArchiveImportPolicy.ShouldImport)
+                .Where(ShouldImportExtracted)
                 .ToList();
             if (keptFiles.Count == 0)
             {
@@ -725,6 +749,12 @@ namespace UEModManager.Services
             string? targetRootPath, List<PackageImportResult> results)
         {
             var usedPackageNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (IsGta5)
+            {
+                results.Add(await ImportGta5PackageAsync(keptFiles, rootDirectory, archiveName, sourcePath));
+                return;
+            }
 
             if (IsReEngine && await ImportReEngineModRootsAsync(
                     keptFiles, rootDirectory, archiveName, sourcePath, targetRootPath, usedPackageNames, results))
@@ -791,6 +821,98 @@ namespace UEModManager.Services
                     targetRootPath, usedPackageNames, results);
             }
             return true;
+        }
+
+        /// <summary>
+        /// GTA5：一个压缩包 / 文件夹就是一个 MOD，整包做成一个保留安装布局的插件包。
+        ///
+        /// 不走通用切分：GTA5 的压缩包几乎总是"一个 MOD + 外面套几层包装目录"
+        /// （<c>Grand Theft Auto V/</c>、<c>MOD名 v1.2/</c>），按顶层目录切会把 ScriptHookV 的
+        /// <c>bin/</c> 与说明拆成两个包；位置也不能靠通用的锚点推断 —— <c>scripts/</c>、<c>lspdfr/</c>
+        /// 不在通用锚点表里，会被当成包装目录剥掉。
+        /// 一律定型为插件：mods/ 文件夹的 .rpf 副本按扩展名会被判成"配置"，
+        /// 而配置包同目标会被合并只部署一份，不适合整份 rpf。
+        /// </summary>
+        private async Task<PackageImportResult> ImportGta5PackageAsync(
+            List<string> keptFiles, string rootDirectory, string archiveName, string sourcePath)
+        {
+            var relativeBySource = keptFiles.ToDictionary(
+                f => f,
+                f => IOPath.GetRelativePath(rootDirectory, f),
+                StringComparer.OrdinalIgnoreCase);
+            var plan = Gta5ModLayout.Plan(relativeBySource.Values.ToList());
+            if (plan.IsRejected)
+            {
+                _logger.LogInformation("拒收 GTA5 MOD {Name}: {Reason}", archiveName, plan.RejectionReason);
+                return new PackageImportResult
+                {
+                    Success = false,
+                    ErrorMessage = UiText.Interpolate($"“{archiveName}”：{UiText.Get(plan.RejectionReason!)}")
+                };
+            }
+
+            var sourceByRelative = relativeBySource.ToDictionary(p => p.Value, p => p.Key, StringComparer.OrdinalIgnoreCase);
+            var installPaths = plan.Files.ToDictionary(
+                f => sourceByRelative[f.SourceRelativePath], f => f.InstallPath, StringComparer.OrdinalIgnoreCase);
+            var files = installPaths.Keys.ToList();
+
+            _logger.LogInformation("导入 GTA5 MOD {Name}: {Count} 个文件（{Skipped} 个说明/预览不部署）",
+                archiveName, files.Count, keptFiles.Count - files.Count);
+
+            var packageName = EnsureUniquePackageKey(archiveName);
+            return await ImportFilesAsPackageAsync(
+                packageName, files, rootDirectory, sourcePath, targetRootPath: null,
+                keepDirectoryStructure: true, kindOverride: PackageKind.Plugin, installPaths: installPaths);
+        }
+
+        /// <summary>
+        /// GTA5 的单文件导入：压缩包走整包导入；.oiv / .rpf / 松散资源拒收；
+        /// .asi / .dll 进游戏根，.cs / .vb 脚本进 scripts/。
+        /// </summary>
+        private async Task<List<PackageImportResult>> ImportGta5FileAsync(string filePath, string? targetRootPath)
+        {
+            var rejection = Gta5ModLayout.ClassifySingleFileRejection(filePath);
+            if (rejection != null)
+            {
+                _logger.LogInformation("拒收 GTA5 文件 {Path}: {Reason}", filePath, rejection);
+                return
+                [
+                    new PackageImportResult
+                    {
+                        Success = false,
+                        ErrorMessage = UiText.Interpolate($"“{IOPath.GetFileName(filePath)}”：{UiText.Get(rejection)}")
+                    }
+                ];
+            }
+
+            var kind = ImportFileKindClassifier.Classify(filePath, EngineConfig.DirectImportExtensions);
+            if (kind == ImportFileKind.Compressed)
+                return await ImportCompressedAsync(filePath, targetRootPath);
+
+            if (kind == ImportFileKind.NotAMod)
+            {
+                return
+                [
+                    new PackageImportResult
+                    {
+                        Success = false,
+                        ErrorMessage = UiText.Interpolate($"“{IOPath.GetFileName(filePath)}”不是 MOD 文件（说明、图片或网页），已跳过")
+                    }
+                ];
+            }
+
+            var directory = IOPath.GetDirectoryName(filePath) ?? string.Empty;
+            var packageName = EnsureUniquePackageKey(IOPath.GetFileNameWithoutExtension(filePath));
+            var installPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [filePath] = Gta5ModLayout.ResolveSingleFileInstallPath(filePath),
+            };
+            return
+            [
+                await ImportFilesAsPackageAsync(
+                    packageName, [filePath], directory, filePath, targetRootPath: null,
+                    keepDirectoryStructure: true, kindOverride: PackageKind.Plugin, installPaths: installPaths)
+            ];
         }
 
         private string? ReadModInfo(string path)
