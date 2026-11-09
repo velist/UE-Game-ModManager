@@ -696,6 +696,18 @@
                                 </StackPanel>
                             </Border>
 
+                            <!-- GTA5：进线上前一键清理（停用全部 MOD + 检查游戏根没有 ASI / ScriptHookV 残留）。
+                                 只在 GTA5 出现；样式沿用次要按钮，圆点用配置琥珀色提示"与线上安全有关"。 -->
+                            <Button x:Name="Gta5OnlineSafetyButton" Visibility="Collapsed" Margin="16,0,0,0" VerticalAlignment="Center"
+                                    Style="{StaticResource CyberSecondaryButton}" Padding="12,4" Click="Gta5OnlineSafety_Click"
+                                    AutomationProperties.Name="{loc:Text '进线上前一键清理'}"
+                                    ToolTip="{loc:Text '停用全部 MOD，并检查游戏目录里没有会被 BattlEye 发现的 ASI、ScriptHookV 或代理 DLL'}">
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse Width="7" Height="7" Fill="{StaticResource ConfigAmberBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBlock Text="{loc:Text '进线上前一键清理'}" FontSize="12" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+
                             <!-- 类型切换：只装了 pak 的仓库里整排隐藏（ModList.ShowKindFilter） -->
                             <StackPanel Orientation="Horizontal" Margin="24,0,0,0" VerticalAlignment="Center"
                                         Visibility="{Binding ModList.ShowKindFilter, Converter={StaticResource BoolToVisibilityConverter}}">

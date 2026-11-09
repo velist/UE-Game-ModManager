@@ -2229,6 +2229,7 @@ namespace UEModManager
             UpdateEmptyState();
             // 切游戏、导入、启用禁用之后都会走到这里，顺带刷新加载器状态（只是几次文件探测）
             RefreshLoaderStatus();
+            RefreshGta5SafetyButton();
         }
 
         private void UpdateEmptyState()

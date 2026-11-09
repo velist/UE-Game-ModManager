@@ -13,6 +13,7 @@ using System.Windows.Controls;
 using UEModManager.Infrastructure;
 using UEModManager.Models;
 using UEModManager.Services;
+using UEModManager.Services.Gta5;
 
 namespace UEModManager.Views
 {
@@ -464,6 +465,11 @@ namespace UEModManager.Views
                 return !excludeKeywords.Any(keyword => fileName.Contains(keyword));
             }).ToArray();
             
+            // GTA5：只认该版本的主程序（GTA5.exe / GTA5_Enhanced.exe）。PlayGTAV.exe、GTA5_BE.exe 不是本体，
+            // 也不能回退到"体积最大"——模糊搜目录时会搜到另一个版本，选中它的 exe 等于把两个游戏串了
+            if (Gta5Game.TryGetEdition(gameName, out var gta5Edition))
+                return Gta5Game.SelectMainExecutable(exeFiles, gta5Edition) ?? "";
+
             if (validExes.Length == 0) return "";
             if (validExes.Length == 1) return validExes[0];
             
@@ -871,8 +877,13 @@ namespace UEModManager.Views
                 "无主之地4" => new[] { "Borderlands 4", "Borderlands4", "BorderLands 4", "BorderLands4", "无主之地4", "无主之地 4" },
                 "影之刃零" => new[] { "PBZ", "Phantom Blade Zero", "PhantomBladeZero", "影之刃零" },
                 "生化危机9" => new[] { "RESIDENT EVIL requiem", "BIOHAZARD requiem", "RE_Requiem", "Resident Evil Requiem", "生化危机9" },
+                _ when Gta5Game.TryGetEdition(gameName, out var edition) => Gta5Game.InstallDirectoryKeywords(edition).ToArray(),
                 _ => new[] { gameName, gameName.Replace(" ", ""), gameName.Replace(" ", "_") }
             };
+
+            // GTA5 还常装在 Rockstar 启动器 / Epic 的默认目录
+            if (Gta5Game.IsGta5(gameName))
+                commonPaths = commonPaths.Concat(Gta5Game.CommonLibraryRoots).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
             foreach (var basePath in commonPaths)
             {
@@ -896,6 +907,14 @@ namespace UEModManager.Views
                     }
                 }
             }
+
+            // "Grand Theft Auto V" 是 "Grand Theft Auto V Enhanced" 的前缀，两个版本会互相搜到：
+            // 只留下真有该版本主程序的目录，否则自动搜索的回退分支会把另一个版本的目录填进来
+            if (Gta5Game.TryGetEdition(gameName, out var gta5Edition))
+                return searchPaths
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Where(dir => Gta5Game.IsInstallDirectoryOf(dir, gta5Edition, File.Exists))
+                    .ToArray();
 
             return searchPaths.Distinct().ToArray();
         }
@@ -1026,6 +1045,8 @@ namespace UEModManager.Views
                 "影之刃零" => new[] { "PBZ", "Phantom Blade Zero", "PhantomBladeZero" },
                 // Steam installdir 同时带欧美与日版标题；早期攻略里的 RE_Requiem 一并兼容
                 "生化危机9" => new[] { "RESIDENT EVIL requiem BIOHAZARD requiem", "RE_Requiem", "Resident Evil Requiem" },
+                // Steam installdir：传承版 Grand Theft Auto V，增强版 Grand Theft Auto V Enhanced；Epic 为 GTAV / GTAVEnhanced
+                _ when Gta5Game.TryGetEdition(gameName, out var edition) => Gta5Game.InstallDirectoryKeywords(edition).ToArray(),
                 "艾尔登法环" => new[] { "Elden Ring", "EldenRing" },
                 "赛博朋克2077" => new[] { "Cyberpunk 2077", "Cyberpunk2077" },
                 "巫师3" => new[] { "The Witcher 3 Wild Hunt", "Witcher3" },

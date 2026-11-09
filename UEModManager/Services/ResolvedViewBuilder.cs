@@ -24,10 +24,17 @@ public class ResolvedViewBuilder
     private readonly OverwriteStore _overwriteStore;
     private readonly GameConfigService _gameConfig;
 
+    /// <summary>
+    /// GTA5 档案合成器：同一目标档案（如 mods\update\update.rpf）上所有启用 MOD 的补丁合成一份。
+    /// 不是 GTA5 的游戏没有补丁类条目，用不到它。
+    /// </summary>
+    private readonly Gta5ArchiveComposer? _gta5Composer;
+
     public ResolvedViewBuilder(ILogger<ResolvedViewBuilder> logger, PackageRepository packageRepo,
         ProfileService profileService, ConfigMergeEngine configMergeEngine, OverwriteStore overwriteStore,
-        GameConfigService gameConfig)
+        GameConfigService gameConfig, Gta5ArchiveComposer? gta5Composer = null)
     {
+        _gta5Composer = gta5Composer;
         _logger = logger;
         _packageRepo = packageRepo;
         _profileService = profileService;
@@ -103,9 +110,35 @@ public class ResolvedViewBuilder
             checkedCandidates.Add(await WithContentAsync(entry, entry.SourceAbsolutePath, entry.Source, priority));
         }
 
+        // GTA5 档案补丁不按"一个目标一个胜者"处理：同一目标的全部补丁要按加载顺序合成一份档案
+        var archivePatches = checkedCandidates
+            .Where(e => UEModManager.Services.Gta5.Rpf.Gta5PatchBundle.IsBundlePath(e.SourceAbsolutePath))
+            .ToList();
+        if (archivePatches.Count > 0)
+            checkedCandidates = checkedCandidates.Except(archivePatches).ToList();
+
         var entries = checkedCandidates.GroupBy(e => e.TargetAbsolutePath, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.OrderBy(e => e.Priority).First(),
                 StringComparer.OrdinalIgnoreCase);
+
+        foreach (var group in archivePatches.GroupBy(e => e.TargetAbsolutePath, StringComparer.OrdinalIgnoreCase))
+        {
+            if (_gta5Composer == null)
+                throw new InvalidOperationException("当前环境不支持合成 GTA5 档案补丁");
+            if (string.IsNullOrEmpty(gamePath)) throw new InvalidOperationException("游戏目录未配置，无法合成 GTA5 档案");
+
+            // 优先级数字越小越优先：先应用低优先的，胜者最后应用、覆盖前面的同名修改
+            var ordered = group.OrderByDescending(e => e.Priority).ThenBy(e => e.PackageKey, StringComparer.OrdinalIgnoreCase).ToList();
+            var winner = ordered[^1];
+            (string Path, string Hash)? plainBase = entries.TryGetValue(group.Key, out var plain)
+                ? (plain.SourceAbsolutePath, plain.FileHash ?? string.Empty)
+                : null;
+            var composed = await _gta5Composer.ComposeAsync(
+                gamePath, Path.GetRelativePath(gamePath, group.Key), plainBase,
+                ordered.Select(e => new Gta5ArchiveComposer.PatchInput(
+                    e.PackageDisplayName ?? e.PackageKey ?? "MOD", e.SourceAbsolutePath, e.FileHash ?? string.Empty)).ToList());
+            entries[group.Key] = await WithContentAsync(winner, composed, ResolvedEntrySource.ConfigMerge, winner.Priority);
+        }
         var conflicts = ConflictDetector.DetectConflicts(profile, packages, modPath, gamePath, overrides);
         var configResults = new List<ConfigMergeResult>();
 

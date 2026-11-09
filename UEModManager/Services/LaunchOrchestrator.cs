@@ -9,6 +9,7 @@ using Newtonsoft.Json;
 using UEModManager.Infrastructure;
 using UEModManager.Models;
 using UEModManager.Services.Conflict;
+using UEModManager.Services.Gta5;
 using UEModManager.Services.Launch;
 using UEModManager.Services.Persistence;
 
@@ -82,15 +83,24 @@ namespace UEModManager.Services
         {
             var profile = _profileService.CurrentProfile;
             var config = _gameConfig.Config;
+            var gameRoot = config.GamePath ?? "";
+            var executable = FindExecutable(config);
+            var arguments = "";
+
+            // GTA5：管理器启动的就是带 MOD 的单机，一律加 -nobattleye（只能进故事模式，MOD 不会被带进线上）。
+            // 从 PlayGTAV.exe 启动：直接运行 GTA5.exe 会被交还给 Rockstar 启动器重新拉起，参数随之丢失。
+            if (Gta5Game.IsGta5(_gameConfig.CurrentGameName))
+                (executable, arguments) = Gta5Game.ResolveSinglePlayerLaunch(gameRoot, executable, arguments, File.Exists);
 
             return new LaunchContext
             {
                 GameName = _gameConfig.CurrentGameName,
                 ProfileId = profile?.Id ?? Guid.Empty,
                 ProfileName = profile?.Name ?? "默认",
-                GameRootPath = config.GamePath ?? "",
-                ExecutablePath = FindExecutable(config),
-                WorkingDirectory = config.GamePath ?? ""
+                GameRootPath = gameRoot,
+                ExecutablePath = executable,
+                WorkingDirectory = gameRoot,
+                LaunchArguments = arguments
             };
         }
 
