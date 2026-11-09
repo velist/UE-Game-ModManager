@@ -48,6 +48,7 @@ namespace UEModManager.Views
             LoadProfiles();
             AnalyzeFiles();
             UpdateDeployPaths();
+            _ = StartPreviewAsync();
         }
 
         private void LoadProfiles()
@@ -176,33 +177,7 @@ namespace UEModManager.Views
             grid.Children.Add(namePanel);
 
             // 类型标签
-            var kindColor = entry.Kind switch
-            {
-                PackageKind.Plugin => Color.FromRgb(0xa8, 0x55, 0xf7),
-                PackageKind.Config => Color.FromRgb(0xf5, 0x9e, 0x0b),
-                _ => Color.FromRgb(0x06, 0xb6, 0xd4)
-            };
-            var kindLabel = entry.Kind switch
-            {
-                PackageKind.Plugin => UiText.Get("插件"),
-                PackageKind.Config => UiText.Get("配置"),
-                _ => "MOD"
-            };
-            var kindBadge = new Border
-            {
-                Background = new SolidColorBrush(Color.FromArgb(0x20, kindColor.R, kindColor.G, kindColor.B)),
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(8, 2, 8, 2),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock
-                {
-                    Text = kindLabel,
-                    FontSize = 11,
-                    FontWeight = FontWeights.Medium,
-                    Foreground = new SolidColorBrush(kindColor)
-                }
-            };
+            var kindBadge = KindBadge(entry.Kind);
             Grid.SetColumn(kindBadge, 1);
             grid.Children.Add(kindBadge);
 
@@ -227,13 +202,44 @@ namespace UEModManager.Views
                 VerticalAlignment = VerticalAlignment.Center,
                 Tag = entry
             };
-            checkbox.Checked += (_, _) => { entry.ShouldImport = true; UpdateTargetPathPanel(); UpdateDeployPaths(); };
-            checkbox.Unchecked += (_, _) => { entry.ShouldImport = false; UpdateTargetPathPanel(); UpdateDeployPaths(); };
+            checkbox.Checked += (_, _) => { entry.ShouldImport = true; UpdateTargetPathPanel(); UpdateDeployPaths(); RenderPreview(); };
+            checkbox.Unchecked += (_, _) => { entry.ShouldImport = false; UpdateTargetPathPanel(); UpdateDeployPaths(); RenderPreview(); };
             Grid.SetColumn(checkbox, 3);
             grid.Children.Add(checkbox);
 
             Infrastructure.MotionAssist.SetEnter(border, true);
             FileListPanel.Children.Add(border);
+        }
+
+        private static Border KindBadge(PackageKind kind)
+        {
+            var kindColor = kind switch
+            {
+                PackageKind.Plugin => Color.FromRgb(0xa8, 0x55, 0xf7),
+                PackageKind.Config => Color.FromRgb(0xf5, 0x9e, 0x0b),
+                _ => Color.FromRgb(0x06, 0xb6, 0xd4)
+            };
+            var kindLabel = kind switch
+            {
+                PackageKind.Plugin => UiText.Get("插件"),
+                PackageKind.Config => UiText.Get("配置"),
+                _ => "MOD"
+            };
+            return new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(0x20, kindColor.R, kindColor.G, kindColor.B)),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(8, 2, 8, 2),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = kindLabel,
+                    FontSize = 11,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = new SolidColorBrush(kindColor)
+                }
+            };
         }
 
         private void CheckConflicts()
@@ -303,7 +309,9 @@ namespace UEModManager.Views
             List<PackageImportResult>? results;
             try
             {
-                results = await Task.Run(() => _importService.ImportAsync(toImport, targetRootPath));
+                // 交回预览：复用它已解压的目录；没选中的输入的解压目录在关窗时随预览一起删除
+                var preview = _preview;
+                results = await Task.Run(() => _importService.ImportAsync(toImport, targetRootPath, preview));
             }
             catch (Exception ex)
             {
@@ -419,6 +427,7 @@ namespace UEModManager.Views
         private void TargetPathTextBox_TextChanged(object sender, TextChangedEventArgs e)
         {
             UpdateDeployPaths();
+            if (!_previewRunning && _preview != null) RenderPreview();
         }
 
         private void OpenGamePathDialog()

@@ -171,6 +171,22 @@ namespace UEModManager.Services
                 && !File.Exists(Path.Combine(gameRoot, REFrameworkLoader.ConfigFileName));
         }
 
+        /// <summary>REFramework 配置里明确关着 LooseFileLoader（没有配置文件不算：首次安装时会替玩家打开）。</summary>
+        public bool IsLooseFileLoaderDisabled()
+        {
+            var gameRoot = _gameConfig.CurrentGamePath;
+            if (string.IsNullOrWhiteSpace(gameRoot)) return false;
+            var path = Path.Combine(gameRoot, REFrameworkLoader.ConfigFileName);
+            try
+            {
+                return File.Exists(path) && REFrameworkLoader.EnableLooseFileLoader(File.ReadAllText(path)) != null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
         private async Task DownloadFileAsync(
             string url, bool octetStream, string target, long expectedSize,
             IProgress<double>? progress, CancellationToken cancellationToken)

@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SharpCompress.Common;
@@ -132,20 +133,124 @@ namespace UEModManager.Services
             }
         }
 
+        // ─── 会话：试运行（导入预览）与复用预览的解压结果 ───
+
+        private static readonly AsyncLocal<ImportSession?> CurrentSession = new();
+
+        private static ImportSession? Session => CurrentSession.Value;
+
+        /// <summary>
+        /// 导入预览：把每个输入按当前游戏的规则完整走一遍导入流水线（解压、拆包、定位、校验），
+        /// 但不写仓库、不登记，返回"会生成哪些包、装到哪里、哪些会被拒收或跳过"。
+        /// 确认后把返回值传给 <see cref="ImportAsync(string[], string?, ImportPreview?)"/>，复用已解压的目录。
+        /// </summary>
+        public async Task<ImportPreview> PreviewAsync(string[] filePaths, string? targetRootPath = null)
+        {
+            var extracted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var registered = new List<Package>();
+            var items = new List<ImportPreviewItem>();
+
+            foreach (var filePath in filePaths)
+            {
+                var session = new ImportSession
+                {
+                    DryRun = true, Extracted = extracted, ReservedKeys = reserved, Registered = registered,
+                };
+                var item = new ImportPreviewItem { SourcePath = filePath };
+                CurrentSession.Value = session;
+                try
+                {
+                    item.Results.AddRange(await ImportSingleAsync(filePath, targetRootPath));
+                }
+                finally
+                {
+                    CurrentSession.Value = null;
+                }
+                item.Skipped.AddRange(session.Skipped);
+                items.Add(item);
+            }
+
+            return new ImportPreview(items, extracted);
+        }
+
         /// <summary>
         /// 从文件路径导入包。支持压缩包和直接文件。
         /// 返回导入成功的包列表。
         /// </summary>
-        public async Task<List<PackageImportResult>> ImportAsync(string[] filePaths, string? targetRootPath = null)
+        public Task<List<PackageImportResult>> ImportAsync(string[] filePaths, string? targetRootPath = null)
+            => ImportAsync(filePaths, targetRootPath, preview: null);
+
+        /// <summary>导入；传入预览时复用预览已解压的目录（用过即删）。</summary>
+        public async Task<List<PackageImportResult>> ImportAsync(
+            string[] filePaths, string? targetRootPath, ImportPreview? preview)
         {
             var results = new List<PackageImportResult>();
-            foreach (var filePath in filePaths)
+            CurrentSession.Value = preview == null
+                ? null
+                : new ImportSession { DryRun = false, Extracted = preview.ExtractedDirectories };
+            try
             {
-                var result = await ImportSingleAsync(filePath, targetRootPath);
-                results.AddRange(result);
+                foreach (var filePath in filePaths)
+                {
+                    var result = await ImportSingleAsync(filePath, targetRootPath);
+                    results.AddRange(result);
+                }
+            }
+            finally
+            {
+                CurrentSession.Value = null;
             }
             WarmUpImported(results);
             return results;
+        }
+
+        private async Task<(string relativePath, string fileHash, long fileSize)> StoreAsync(
+            string packageKey, string sourceFilePath, string? targetRelativeName = null)
+        {
+            if (Session?.DryRun != true)
+                return await _objectStore.StoreFileAsync(packageKey, sourceFilePath, targetRelativeName);
+
+            // 试运行：路径与真实落盘一致、哈希照算（重复判定要用），只是不复制
+            var name = PathSanitizer.SanitizeRelative(targetRelativeName ?? IOPath.GetFileName(sourceFilePath));
+            return (IOPath.Combine(packageKey, "files", name),
+                await ObjectStore.ComputeFileHashAsync(sourceFilePath),
+                new FileInfo(sourceFilePath).Length);
+        }
+
+        private async Task RegisterAsync(Package package)
+        {
+            if (Session is { DryRun: true } session)
+            {
+                session.ReservedKeys.Add(package.PackageKey);
+                session.Registered.Add(package);
+                return;
+            }
+
+            await _repository.RegisterPackageAsync(package);
+            PackageImported?.Invoke(package);
+        }
+
+        /// <summary>记下一个不会装进游戏的文件（日志由调用方照旧记）。</summary>
+        private static void NoteSkipped(string rootDirectory, string filePath, string reason)
+        {
+            var session = Session;
+            if (session == null) return;
+            var relative = IOPath.GetRelativePath(rootDirectory, filePath);
+            if (relative.StartsWith("..", StringComparison.Ordinal)) relative = IOPath.GetFileName(filePath);
+            session.Skipped.Add(new ImportSkippedFile(relative, reason));
+        }
+
+        /// <summary>按通用筛选策略被排除的文件，给玩家看的原因。</summary>
+        private static string ExclusionReason(string filePath)
+        {
+            if (ArchiveImportPolicy.IsJunkName(filePath)) return "压缩软件或系统留下的残留文件";
+            return IOPath.GetExtension(filePath).ToLowerInvariant() switch
+            {
+                ".exe" or ".msi" or ".bat" or ".cmd" or ".ps1" => "独立的可执行程序，不会装进游戏目录",
+                ".sig" or ".sha" or ".md5" or ".sfv" => "校验文件，装进去反而会让游戏校验报错",
+                _ => "调试符号、日志等对游戏无用的文件",
+            };
         }
 
         /// <summary>
@@ -297,7 +402,7 @@ namespace UEModManager.Services
 
                     if (string.IsNullOrWhiteSpace(safeRelativeName)) continue;
 
-                    var (relPath, hash, size) = await _objectStore.StoreFileAsync(pluginName, file, safeRelativeName);
+                    var (relPath, hash, size) = await StoreAsync(pluginName, file, safeRelativeName);
                     if (!seenArtifacts.Add(safeRelativeName + "\n" + hash)) continue;
 
                     totalSize += size;
@@ -317,8 +422,7 @@ namespace UEModManager.Services
                 package.TotalSize = totalSize;
                 package.ContentHash = await ObjectStore.ComputeContentHashAsync(files);
 
-                await _repository.RegisterPackageAsync(package);
-                PackageImported?.Invoke(package);
+                await RegisterAsync(package);
 
                 _logger.LogInformation("插件已导入: {Name} ({Count} 个文件)", pluginName, files.Count);
                 return new PackageImportResult { Success = true, Package = package };
@@ -353,7 +457,7 @@ namespace UEModManager.Services
                     TargetRootPath = kind == PackageKind.Mod ? null : NormalizeTargetRootPath(targetRootPath),
                 };
 
-                var (relPath, hash, size) = await _objectStore.StoreFileAsync(fileName, filePath);
+                var (relPath, hash, size) = await StoreAsync(fileName, filePath);
                 package.TotalSize = size;
                 package.ContentHash = hash;
 
@@ -398,8 +502,7 @@ namespace UEModManager.Services
                     }
                 }
 
-                await _repository.RegisterPackageAsync(package);
-                PackageImported?.Invoke(package);
+                await RegisterAsync(package);
 
                 return new PackageImportResult { Success = true, Package = package };
             });
@@ -416,74 +519,42 @@ namespace UEModManager.Services
             var tempRoot = IOPath.Combine(_objectStore.RepositoryRoot, ".import-tmp");
             var tempDir = IOPath.Combine(tempRoot, $"uemod_import_{Guid.NewGuid()}");
             var archiveName = IOPath.GetFileNameWithoutExtension(filePath);
+            var archiveKey = IOPath.GetFullPath(filePath);
 
-            // 先回收上次没能清掉的解压残留：本方法的 finally 会删自己的临时目录，但进程被强杀
-            // （任务管理器结束进程/断电）时不会执行，几十 GB 的解压产物就永久留在仓库根下。
-            // 放在导入前顺手做，比另起一个用户看不懂的按钮更合理；判据见
-            // RepositoryReclaimPlanner.PlanImportTemp，无歧义故不需要确认。
-            _reclaim.ReclaimStaleImportTemp(tempRoot);
+            // 确认导入时复用预览已解压好的目录；预览窗口开得太久、目录已被残留回收清掉时重新解压
+            var session = Session;
+            var reused = false;
+            if (session is { DryRun: false } && session.Extracted.Remove(archiveKey, out var previewDir)
+                && Directory.Exists(previewDir))
+            {
+                tempDir = previewDir;
+                reused = true;
+            }
+            var keepForCommit = false;
 
             try
             {
-                Directory.CreateDirectory(tempDir);
-
-                var extractionBudget = new ExtractionBudget(_maximumExtractedBytes);
-                if (!ArchiveExtractor.ExtractCompressedFile(filePath, tempDir, _logger, extractionBudget))
+                if (reused)
                 {
-                    results.Add(new PackageImportResult
-                    {
-                        Success = false,
-                        ErrorMessage = extractionBudget.IsExceeded ? "解压体积超过上限" : "解压失败"
-                    });
-                    return results;
+                    _logger.LogInformation("导入 {Archive}: 复用预览时解压的目录", archiveName);
                 }
-
-                // 处理嵌套压缩包
-                var nested = ArchiveExtractor.ProcessNestedArchives(
-                    tempDir, _logger, ArchiveExtractor.MaxNestingDepth, extractionBudget);
-                if (nested.StoppedBySizeLimit)
+                else
                 {
-                    results.Add(new PackageImportResult { Success = false, ErrorMessage = "解压体积超过上限" });
-                    return results;
-                }
-                CleanupArchives(tempDir);
-
-                // 收集解压产物。这里不再按 EngineProfile 的扩展名白名单过滤——
-                // 白名单只含 .pak/.ucas/.utoc/.json，会把插件型 MOD 的 .lua/.dll/.ini
-                // 整包丢掉且不留日志（实测 1194 个文件丢 1174 个）。
-                // 现改为黑名单：只排除调试符号、日志、系统垃圾与第三方可执行程序。
-                var allFiles = Directory.EnumerateFiles(tempDir, "*.*", SearchOption.AllDirectories).ToList();
-                var keptFiles = new List<string>();
-                var droppedCount = 0;
-                long droppedBytes = 0;
-                foreach (var candidate in allFiles)
-                {
-                    if (ShouldImportExtracted(candidate))
+                    // 先回收上次没能清掉的解压残留：本方法的 finally 会删自己的临时目录，但进程被强杀
+                    // （任务管理器结束进程/断电）时不会执行，几十 GB 的解压产物就永久留在仓库根下。
+                    // 放在导入前顺手做，比另起一个用户看不懂的按钮更合理；判据见
+                    // RepositoryReclaimPlanner.PlanImportTemp，无歧义故不需要确认。
+                    _reclaim.ReclaimStaleImportTemp(tempRoot);
+                    Directory.CreateDirectory(tempDir);
+                    if (!ExtractArchive(filePath, tempDir, results)) return results;
+                    if (session is { DryRun: true })
                     {
-                        keptFiles.Add(candidate);
-                    }
-                    else
-                    {
-                        droppedCount++;
-                        try { droppedBytes += new FileInfo(candidate).Length; } catch (IOException) { }
+                        session.Extracted[archiveKey] = tempDir;
+                        keepForCommit = true;
                     }
                 }
 
-                if (droppedCount > 0)
-                {
-                    // 每次排除都留痕：旧实现静默丢弃，用户与日志都无从察觉。
-                    _logger.LogInformation(
-                        "导入 {Archive}: 保留 {Kept} 个文件，按策略排除 {Dropped} 个（{Bytes} 字节）",
-                        archiveName, keptFiles.Count, droppedCount, droppedBytes);
-                }
-
-                if (keptFiles.Count == 0)
-                {
-                    results.Add(new PackageImportResult { Success = false, ErrorMessage = "压缩包中无可识别文件" });
-                    return results;
-                }
-
-                await ImportCollectedFilesAsync(keptFiles, tempDir, archiveName, filePath, targetRootPath, results);
+                await CollectExtractedAsync(filePath, tempDir, archiveName, targetRootPath, results);
             }
             catch (Exception ex)
             {
@@ -495,17 +566,89 @@ namespace UEModManager.Services
                 // 删不掉不阻断导入结果的返回（成品已经在仓库里了），但必须留痕：
                 // 此前这里是裸 catch{}，几十 GB 的解压产物默默留在磁盘上，日志里一个字都没有。
                 // 删不掉的会由下一次导入前的 ReclaimStaleImportTemp 回收。
-                try
+                // 试运行解压的目录留给确认导入复用（取消时由 ImportPreview.Dispose 删除）。
+                if (!keepForCommit)
                 {
-                    if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "删除解压临时目录失败，将在下次导入时回收: {Dir}", tempDir);
+                    try
+                    {
+                        if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "删除解压临时目录失败，将在下次导入时回收: {Dir}", tempDir);
+                    }
                 }
             }
 
             return results;
+        }
+
+        /// <summary>解压压缩包（含嵌套压缩包）到临时目录；失败时往结果里写原因并返回 false。</summary>
+        private bool ExtractArchive(string filePath, string tempDir, List<PackageImportResult> results)
+        {
+            var extractionBudget = new ExtractionBudget(_maximumExtractedBytes);
+            if (!ArchiveExtractor.ExtractCompressedFile(filePath, tempDir, _logger, extractionBudget))
+            {
+                results.Add(new PackageImportResult
+                {
+                    Success = false,
+                    ErrorMessage = extractionBudget.IsExceeded ? "解压体积超过上限" : "解压失败"
+                });
+                return false;
+            }
+
+            // 处理嵌套压缩包
+            var nested = ArchiveExtractor.ProcessNestedArchives(
+                tempDir, _logger, ArchiveExtractor.MaxNestingDepth, extractionBudget);
+            if (nested.StoppedBySizeLimit)
+            {
+                results.Add(new PackageImportResult { Success = false, ErrorMessage = "解压体积超过上限" });
+                return false;
+            }
+            CleanupArchives(tempDir);
+            return true;
+        }
+
+        private async Task CollectExtractedAsync(
+            string filePath, string tempDir, string archiveName, string? targetRootPath, List<PackageImportResult> results)
+        {
+            // 收集解压产物。这里不再按 EngineProfile 的扩展名白名单过滤——
+            // 白名单只含 .pak/.ucas/.utoc/.json，会把插件型 MOD 的 .lua/.dll/.ini
+            // 整包丢掉且不留日志（实测 1194 个文件丢 1174 个）。
+            // 现改为黑名单：只排除调试符号、日志、系统垃圾与第三方可执行程序。
+            var allFiles = Directory.EnumerateFiles(tempDir, "*.*", SearchOption.AllDirectories).ToList();
+            var keptFiles = new List<string>();
+            var droppedCount = 0;
+            long droppedBytes = 0;
+            foreach (var candidate in allFiles)
+            {
+                if (ShouldImportExtracted(candidate))
+                {
+                    keptFiles.Add(candidate);
+                }
+                else
+                {
+                    droppedCount++;
+                    try { droppedBytes += new FileInfo(candidate).Length; } catch (IOException) { }
+                    NoteSkipped(tempDir, candidate, ExclusionReason(candidate));
+                }
+            }
+
+            if (droppedCount > 0)
+            {
+                // 每次排除都留痕：旧实现静默丢弃，用户与日志都无从察觉。
+                _logger.LogInformation(
+                    "导入 {Archive}: 保留 {Kept} 个文件，按策略排除 {Dropped} 个（{Bytes} 字节）",
+                    archiveName, keptFiles.Count, droppedCount, droppedBytes);
+            }
+
+            if (keptFiles.Count == 0)
+            {
+                results.Add(new PackageImportResult { Success = false, ErrorMessage = "压缩包中无可识别文件" });
+                return;
+            }
+
+            await ImportCollectedFilesAsync(keptFiles, tempDir, archiveName, filePath, targetRootPath, results);
         }
 
         private Task<PackageImportResult> ImportFilesAsPackageAsync(
@@ -582,7 +725,7 @@ namespace UEModManager.Services
                     relativePath = ArchiveTargetPathResolver.NormalizeGameRelativePath(relativePath);
                     if (string.IsNullOrWhiteSpace(relativePath)) continue;
 
-                    var (relPath, hash, size) = await _objectStore.StoreFileAsync(packageName, file, relativePath);
+                    var (relPath, hash, size) = await StoreAsync(packageName, file, relativePath);
                     if (!seenArtifacts.Add(relativePath + "\n" + hash)) continue;
 
                     totalSize += size;
@@ -628,8 +771,7 @@ namespace UEModManager.Services
                     package.PreviewImagePath = TryStorePreviewImage(packageName, preview);
                 }
 
-                await _repository.RegisterPackageAsync(package);
-                PackageImported?.Invoke(package);
+                await RegisterAsync(package);
 
                 return new PackageImportResult { Success = true, Package = package };
             });
@@ -657,7 +799,7 @@ namespace UEModManager.Services
                     PreservesInstallLayout = IsReEngine,
                 };
 
-                var (relPath, hash, size) = await _objectStore.StoreFileAsync(fileName, filePath);
+                var (relPath, hash, size) = await StoreAsync(fileName, filePath);
                 package.TotalSize = size;
                 package.ContentHash = hash;
 
@@ -676,8 +818,7 @@ namespace UEModManager.Services
                     ArtifactType = DetectArtifactType(filePath),
                 });
 
-                await _repository.RegisterPackageAsync(package);
-                PackageImported?.Invoke(package);
+                await RegisterAsync(package);
 
                 return new PackageImportResult { Success = true, Package = package };
             });
@@ -712,9 +853,12 @@ namespace UEModManager.Services
         {
             var results = new List<PackageImportResult>();
 
-            var keptFiles = Directory.EnumerateFiles(folderPath, "*.*", SearchOption.AllDirectories)
-                .Where(ShouldImportExtracted)
-                .ToList();
+            var keptFiles = new List<string>();
+            foreach (var candidate in Directory.EnumerateFiles(folderPath, "*.*", SearchOption.AllDirectories))
+            {
+                if (ShouldImportExtracted(candidate)) keptFiles.Add(candidate);
+                else NoteSkipped(folderPath, candidate, ExclusionReason(candidate));
+            }
             if (keptFiles.Count == 0)
             {
                 results.Add(new PackageImportResult { Success = false, ErrorMessage = "文件夹中无可识别文件" });
@@ -811,7 +955,10 @@ namespace UEModManager.Services
             if (roots.Count == 0) return false;
 
             var assigned = roots.SelectMany(r => r.Files).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var leftovers = keptFiles.Count(f => !assigned.Contains(f) && !ReEngineModLayout.IsModInfoFile(f));
+            var leftoverFiles = keptFiles.Where(f => !assigned.Contains(f) && !ReEngineModLayout.IsModInfoFile(f)).ToList();
+            foreach (var file in leftoverFiles)
+                NoteSkipped(rootDirectory, file, "不属于任何 MOD（不在含 natives、reframework 或 .pak 的文件夹里）");
+            var leftovers = leftoverFiles.Count;
             _logger.LogInformation(
                 "导入 {Name}: 识别出 {Count} 个 RE MOD（{Roots}），{Leftovers} 个不属于任何 MOD 的文件不导入",
                 archiveName, roots.Count, string.Join(", ", roots.Select(r => r.Name)), leftovers);
@@ -872,6 +1019,8 @@ namespace UEModManager.Services
             var installPaths = plan.Files.ToDictionary(
                 f => sourceByRelative[f.SourceRelativePath], f => f.InstallPath, StringComparer.OrdinalIgnoreCase);
             var files = installPaths.Keys.ToList();
+            foreach (var file in keptFiles.Where(f => !installPaths.ContainsKey(f)))
+                NoteSkipped(rootDirectory, file, "说明或预览图，不会装进游戏目录");
 
             _logger.LogInformation("导入 GTA5 MOD {Name}: {Count} 个文件（{Skipped} 个说明/预览不部署），追加 DLC {Dlc}",
                 archiveName, files.Count, keptFiles.Count - files.Count, string.Join(", ", plan.DlcPacks));
@@ -1066,7 +1215,7 @@ namespace UEModManager.Services
                 {
                     var relative = ArchiveTargetPathResolver.NormalizeGameRelativePath(target);
                     if (string.IsNullOrWhiteSpace(relative)) continue;
-                    var (relPath, hash, size) = await _objectStore.StoreFileAsync(packageName, source, relative);
+                    var (relPath, hash, size) = await StoreAsync(packageName, source, relative);
                     total += size;
                     hashed.Add(source);
                     package.Artifacts.Add(new PackageArtifact
@@ -1086,7 +1235,7 @@ namespace UEModManager.Services
                         var target = ArchiveTargetPathResolver.NormalizeGameRelativePath(patch.ModsTarget);
                         var bundle = IOPath.Combine(temp, Guid.NewGuid().ToString("N") + Gta5PatchBundle.Extension);
                         await File.WriteAllBytesAsync(bundle, Gta5PatchBundle.Write(patch, payloads));
-                        var (relPath, hash, size) = await _objectStore.StoreFileAsync(
+                        var (relPath, hash, size) = await StoreAsync(
                             packageName, bundle, target + Gta5PatchBundle.Extension);
                         total += size;
                         hashed.Add(bundle);
@@ -1109,8 +1258,7 @@ namespace UEModManager.Services
                 if (package.Artifacts.Count == 0)
                     return new PackageImportResult { Success = false, ErrorMessage = UiText.Get("没有可安装的内容") };
 
-                await _repository.RegisterPackageAsync(package);
-                PackageImported?.Invoke(package);
+                await RegisterAsync(package);
                 return new PackageImportResult { Success = true, Package = package };
             });
         }
@@ -1172,6 +1320,8 @@ namespace UEModManager.Services
                 var dropped = attachments.Sum(f => { try { return new FileInfo(f).Length; } catch (IOException) { return 0L; } });
                 _logger.LogInformation("导入 {Unit}: 跳过 {Count} 个说明文件（{Bytes} 字节）",
                     unitName, attachments.Count, dropped);
+                foreach (var attachment in attachments)
+                    NoteSkipped(rootDirectory, attachment, "说明文件，不会装进游戏目录");
                 unitFiles = unitFiles.Except(attachments, StringComparer.OrdinalIgnoreCase).ToList();
                 if (unitFiles.Count == 0) return;
             }
@@ -1180,10 +1330,13 @@ namespace UEModManager.Services
             {
                 // modinfo.ini 与预览图不部署；必须在分组前剔掉，
                 // 否则它们会作为"没被认领的载荷"另成一个装不出任何文件的空包。
-                unitFiles = unitFiles
-                    .Where(f => !ReEngineModLayout.IsMetadata(
+                var metadata = unitFiles
+                    .Where(f => ReEngineModLayout.IsMetadata(
                         ReEngineModLayout.ResolveInstallPath(Path.GetRelativePath(rootDirectory, f))))
                     .ToList();
+                foreach (var file in metadata)
+                    NoteSkipped(rootDirectory, file, "MOD 信息或预览图，不会装进游戏目录");
+                unitFiles = unitFiles.Except(metadata, StringComparer.OrdinalIgnoreCase).ToList();
                 if (unitFiles.Count == 0) return;
             }
 
@@ -1262,8 +1415,17 @@ namespace UEModManager.Services
         }
 
         /// <summary>非 MOD 载荷的包类型，规则见 <see cref="PackageKindDetector.ClassifyPayload"/>。</summary>
-        private static PackageKind KindForPayload(IReadOnlyList<string> files)
-            => PackageKindDetector.ClassifyPayload(files);
+        /// <remarks>
+        /// RE 引擎的 natives / reframework 载荷归为插件：它们由 REFramework 加载，
+        /// 按扩展名会被判成"配置"（.tex/.mesh 不是插件扩展名），玩家看到一套服装标着"配置"会困惑。
+        /// 部署方式两者一样（保留安装布局、落在游戏根）。
+        /// </remarks>
+        private PackageKind KindForPayload(IReadOnlyList<string> files)
+            => IsReEngine && files.Any(f => f.Split(IOPath.DirectorySeparatorChar, IOPath.AltDirectorySeparatorChar)
+                   .Any(seg => seg.Equals(ReEngineModLayout.NativesDirectory, StringComparison.OrdinalIgnoreCase)
+                               || seg.Equals(ReEngineModLayout.REFrameworkDirectory, StringComparison.OrdinalIgnoreCase)))
+                ? PackageKind.Plugin
+                : PackageKindDetector.ClassifyPayload(files);
 
         // ─── 类型检测 ───
 
@@ -1340,7 +1502,8 @@ namespace UEModManager.Services
         /// 另外仓库根是跨游戏共享的，而索引是按游戏分的，只查索引还会撞上别的游戏的包目录。
         /// </summary>
         private bool IsPackageKeyTaken(string packageKey)
-            => _repository.Exists(packageKey) || _objectStore.PackageDirectoryExists(packageKey);
+            => _repository.Exists(packageKey) || _objectStore.PackageDirectoryExists(packageKey)
+               || Session?.ReservedKeys.Contains(packageKey) == true;
 
         /// <summary>
         /// 用序号后缀避开已被占用的包键。
@@ -1413,7 +1576,10 @@ namespace UEModManager.Services
             var own = artifacts.Select(a => a.FileHash).OrderBy(h => h, StringComparer.Ordinal).ToList();
             if (own.Count == 0) return null;
 
-            foreach (var candidate in _repository.GetAllPackages())
+            var candidates = Session?.DryRun == true
+                ? _repository.GetAllPackages().Concat(Session.Registered)
+                : _repository.GetAllPackages();
+            foreach (var candidate in candidates)
             {
                 if (string.Equals(candidate.PackageKey, packageKey, StringComparison.OrdinalIgnoreCase)) continue;
                 if (candidate.PackageKey.StartsWith(packageKey + "_", StringComparison.OrdinalIgnoreCase)) continue;
@@ -1434,6 +1600,8 @@ namespace UEModManager.Services
         /// <summary>只删本次导入自己创建、且最终没能登记成功的包目录。</summary>
         private void CleanupPartialImport(string packageKey, bool directoryPreexisted)
         {
+            if (Session?.DryRun == true) return; // 试运行没写过仓库
+
             if (_repository.Exists(packageKey))
             {
                 // 已经进了索引，说明失败发生在注册之后（如事件回调）：删目录只会制造索引与磁盘不一致
@@ -1487,6 +1655,7 @@ namespace UEModManager.Services
         {
             try
             {
+                if (Session?.DryRun == true) return null;
                 return _objectStore.StorePreviewImage(packageKey, sourceImagePath);
             }
             catch (Exception ex)

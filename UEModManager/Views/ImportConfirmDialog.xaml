@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:loc="clr-namespace:UEModManager.Localization"
         xmlns:views="clr-namespace:UEModManager.Views"
-        Title="{loc:Text &#x27;导入确认&#x27;}" Height="640" Width="500"
+        Title="{loc:Text &#x27;导入确认&#x27;}" Height="720" Width="560"
         WindowStartupLocation="CenterOwner"
         Style="{StaticResource CyberModalWindow}">
 
@@ -111,8 +111,12 @@
                 </Grid>
 
                 <!-- 文件行列表 -->
+                <!-- 输入文件 + 导入预览（按当前游戏的规则试运行一遍导入，列出会生成的包、去向、拒收与前置条件） -->
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                    <StackPanel x:Name="FileListPanel"/>
+                    <StackPanel>
+                        <StackPanel x:Name="FileListPanel"/>
+                        <StackPanel x:Name="PreviewPanel" Margin="0,14,0,0"/>
+                    </StackPanel>
                 </ScrollViewer>
             </Grid>
         </Border>

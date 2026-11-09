@@ -143,9 +143,9 @@ namespace UEModManager
         private const string LoaderNetdiskUrl = "https://pan.baidu.com/s/1vyP-0xwVYT1la9ksQFRC7A?pwd=6679";
         private const string LoaderNetdiskCode = "6679";
 
-        private void OfferNetdiskFallback(string reason)
+        private void OfferNetdiskFallback(Window owner, string reason)
         {
-            var choice = CyberMessageBox.Show(this,
+            var choice = CyberMessageBox.Show(owner,
                 UiText.Interpolate($"{reason}\n\n可以改从百度网盘下载（提取码 {LoaderNetdiskCode}，已自动带上）：下载里面的 REFramework 压缩包后，直接拖进管理器窗口即可，不用解压。"),
                 UiText.Get("安装 REFramework"), MessageBoxButton.YesNo, MessageBoxImage.Warning,
                 yesText: UiText.Get("打开网盘"), noText: UiText.Get("取消"));
@@ -158,7 +158,7 @@ namespace UEModManager
             catch (Exception ex)
             {
                 _logger?.LogError(ex, "打开网盘链接失败");
-                CyberMessageBox.Show(this,
+                CyberMessageBox.Show(owner,
                     UiText.Interpolate($"无法打开浏览器，请手动复制此链接访问：\n\n{LoaderNetdiskUrl}"),
                     UiText.Get("安装 REFramework"), MessageBoxButton.OK, MessageBoxImage.Information);
             }
@@ -172,8 +172,20 @@ namespace UEModManager
 
         private async void LoaderInstall_Click(object sender, RoutedEventArgs e)
         {
+            if (_loaderAction == LoaderAction.None) return;
+            await InstallREFrameworkAsync(this, update: _loaderAction == LoaderAction.Update);
+        }
+
+        /// <summary>
+        /// 安装 / 更新 REFramework 的完整流程（查新 → 确认 → 下载 → 导入部署 → 开 LooseFileLoader）。
+        /// 状态条和导入预览框都走这里；<paramref name="owner"/> 是提示框挂靠的窗口，
+        /// 从导入预览框调用时提示框必须挂在它上面，否则会被模态框挡住。
+        /// </summary>
+        /// <returns>是否装好。</returns>
+        internal async Task<bool> InstallREFrameworkAsync(Window owner, bool update = false)
+        {
             var service = LoaderService;
-            if (service == null || _loaderBusy || _loaderAction == LoaderAction.None) return;
+            if (service == null || _loaderBusy) return false;
 
             _loaderBusy = true;
             LoaderInstallButton.IsEnabled = false;
@@ -184,18 +196,18 @@ namespace UEModManager
                 var release = _latestLoaderRelease ?? await service.GetLatestReleaseAsync();
                 if (release == null)
                 {
-                    OfferNetdiskFallback(UiText.Get("连不上 GitHub，查不到 REFramework 的最新版本。"));
-                    return;
+                    OfferNetdiskFallback(owner, UiText.Get("连不上 GitHub，查不到 REFramework 的最新版本。"));
+                    return false;
                 }
                 _latestLoaderRelease = release;
 
                 // 下载前说清楚下的是什么、从哪来、多大
                 var sizeText = Core.Utils.FileSizeFormatter.Format(release.Size);
-                var confirm = CyberMessageBox.Show(this,
+                var confirm = CyberMessageBox.Show(owner,
                     UiText.Interpolate($"将下载并安装 REFramework {release.DisplayVersion}：\n\n文件：REFramework.zip（{sizeText}）\n来源：GitHub 官方发布 praydog/REFramework-nightly\n\n下载后会校验文件完整性，再作为插件装进游戏目录，并打开松散文件加载（LooseFileLoader）。"),
                     UiText.Get("安装 REFramework"), MessageBoxButton.YesNo, MessageBoxImage.Question,
                     yesText: UiText.Get("下载并安装"), noText: UiText.Get("取消"));
-                if (confirm != MessageBoxResult.Yes) return;
+                if (confirm != MessageBoxResult.Yes) return false;
 
                 var progress = new Progress<double>(p =>
                     LoaderStatusNotes.Text = UiText.Interpolate($"正在下载 REFramework... {p:P0}"));
@@ -207,17 +219,18 @@ namespace UEModManager
                 catch (InvalidOperationException ex)
                 {
                     _logger?.LogWarning(ex, "下载 REFramework 失败");
-                    OfferNetdiskFallback(UiText.Get("从 GitHub 下载 REFramework 失败，可能是网络连不上 GitHub。"));
-                    return;
+                    OfferNetdiskFallback(owner, UiText.Get("从 GitHub 下载 REFramework 失败，可能是网络连不上 GitHub。"));
+                    return false;
                 }
 
                 LoaderStatusNotes.Text = UiText.Get("正在安装...");
-                var replaced = _loaderAction == LoaderAction.Update ? service.FindManagedPackage()?.PackageKey : null;
+                var replaced = update ? service.FindManagedPackage()?.PackageKey : null;
                 var result = await _vm.InstallLoaderPackageAsync(archive, replaced);
                 if (!result.Success)
                 {
-                    ShowOperationFailure(result, UiText.Get("安装 REFramework 失败"));
-                    return;
+                    CyberMessageBox.Show(owner, result.Error ?? UiText.Get("原因未知，详细信息请查看日志。"),
+                        UiText.Get("安装 REFramework 失败"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return false;
                 }
 
                 var looseEnabled = service.EnableLooseFileLoader();
@@ -225,11 +238,14 @@ namespace UEModManager
                 ShowToast(looseEnabled
                     ? UiText.Interpolate($"REFramework {release.DisplayVersion} 已安装，并已打开松散文件加载")
                     : UiText.Interpolate($"REFramework {release.DisplayVersion} 已安装"));
+                return true;
             }
             catch (Exception ex)
             {
                 _logger?.LogError(ex, "安装 REFramework 失败");
-                ShowOperationFailure(OperationResult.Fail(ex.Message), UiText.Get("安装 REFramework 失败"));
+                CyberMessageBox.Show(owner, ex.Message, UiText.Get("安装 REFramework 失败"),
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return false;
             }
             finally
             {

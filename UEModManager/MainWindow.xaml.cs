@@ -1514,7 +1514,11 @@ namespace UEModManager
             // Step 2: 打开确认对话框
             var confirmDlg = new Views.ImportConfirmDialog(
                 _vm.PackageImport, _vm.PackageRepo, _vm.ProfileService, _gameConfig)
-            { Owner = this, FilePaths = filesToImport.ToList() };
+            {
+                Owner = this, FilePaths = filesToImport.ToList(),
+                // 预览里缺 REFramework 时的「一键安装」，走与状态条同一套流程
+                InstallREFramework = owner => InstallREFrameworkAsync(owner),
+            };
 
             if (confirmDlg.ShowDialog() == true && confirmDlg.ImportResults != null)
             {
