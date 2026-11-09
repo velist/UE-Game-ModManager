@@ -159,7 +159,7 @@ public class Gta5ModLayoutTests
     // ─── 拒收 ───
 
     [Fact]
-    public void Oiv安装包被拒收()
+    public void Oiv混在普通压缩包里_由导入服务先处理_布局规则不接()
     {
         var plan = Gta5ModLayout.Plan(["Car Pack.oiv", "readme.txt"]);
         Assert.Equal(Gta5ModLayout.OivRejection, plan.RejectionReason);
@@ -167,7 +167,7 @@ public class Gta5ModLayoutTests
     }
 
     [Fact]
-    public void 解压开的Oiv也被拒收()
+    public void 解压开的Oiv_布局规则不接()
     {
         var plan = Gta5ModLayout.Plan(["assembly.xml", P("content", "vehicles.rpf"), "icon.png"]);
         Assert.Equal(Gta5ModLayout.OivRejection, plan.RejectionReason);
@@ -181,17 +181,43 @@ public class Gta5ModLayoutTests
     }
 
     [Fact]
-    public void Dlcpacks附加车辆被拒收()
+    public void 追加DLC_放进mods的dlcpacks并登记名字()
     {
-        var plan = Gta5ModLayout.Plan([P("Lambo", "dlcpacks", "lambo", "dlc.rpf"), P("Lambo", "readme.txt")]);
-        Assert.Equal(Gta5ModLayout.DlcPackRejection, plan.RejectionReason);
+        var map = Map(Gta5ModLayout.Plan([P("Lambo", "dlcpacks", "Lambo", "dlc.rpf"), P("Lambo", "readme.txt")]));
+        Assert.Equal(P("mods", "update", "x64", "dlcpacks", "lambo", "dlc.rpf"), map[P("Lambo", "dlcpacks", "Lambo", "dlc.rpf")]);
+        Assert.Single(map);
+        Assert.Equal(["lambo"], Gta5ModLayout.Plan([P("Lambo", "dlcpacks", "Lambo", "dlc.rpf")]).DlcPacks);
     }
 
     [Fact]
-    public void Mods里的dlcpacks没带dlclist也被拒收()
+    public void 追加DLC放在压缩包根上_用压缩包名作DLC名()
+    {
+        var plan = Gta5ModLayout.Plan(["dlc.rpf", "readme.txt"], "Super Car 2");
+        Assert.Equal(["super_car_2"], plan.DlcPacks);
+        Assert.Equal(P("mods", "update", "x64", "dlcpacks", "super_car_2", "dlc.rpf"), Assert.Single(plan.Files).InstallPath);
+    }
+
+    [Fact]
+    public void 一个压缩包里多个追加DLC_各自登记()
+    {
+        var plan = Gta5ModLayout.Plan([P("Pack", "carA", "dlc.rpf"), P("Pack", "carB", "dlc.rpf")]);
+        Assert.Equal(["cara", "carb"], plan.DlcPacks);
+    }
+
+    [Fact]
+    public void Mods里的dlcpacks没带dlclist_登记进合成的update_rpf()
     {
         var plan = Gta5ModLayout.Plan([P("mods", "update", "x64", "dlcpacks", "lambo", "dlc.rpf")]);
-        Assert.Equal(Gta5ModLayout.DlcPackRejection, plan.RejectionReason);
+        Assert.Equal(["lambo"], plan.DlcPacks);
+        Assert.Equal(P("mods", "update", "x64", "dlcpacks", "lambo", "dlc.rpf"), Assert.Single(plan.Files).InstallPath);
+    }
+
+    [Fact]
+    public void 完整mods文件夹自带update_rpf_原样不登记()
+    {
+        var plan = Gta5ModLayout.Plan([P("mods", "update", "update.rpf"), P("mods", "update", "x64", "dlcpacks", "lambo", "dlc.rpf")]);
+        Assert.Empty(plan.DlcPacks);
+        Assert.Equal(2, plan.Files.Count);
     }
 
     [Fact]
@@ -215,12 +241,16 @@ public class Gta5ModLayoutTests
     }
 
     [Theory]
-    [InlineData("pack.oiv", Gta5ModLayout.OivRejection)]
     [InlineData("update.rpf", Gta5ModLayout.RpfReplaceRejection)]
-    [InlineData("dlc.rpf", Gta5ModLayout.DlcPackRejection)]
     [InlineData("adder.yft", Gta5ModLayout.LooseAssetRejection)]
     public void 单文件拒收(string file, string reason)
         => Assert.Equal(reason, Gta5ModLayout.ClassifySingleFileRejection(file));
+
+    [Theory]
+    [InlineData("pack.oiv")]
+    [InlineData("dlc.rpf")]
+    public void Oiv与dlc_rpf单文件放行_由导入服务处理(string file)
+        => Assert.Null(Gta5ModLayout.ClassifySingleFileRejection(file));
 
     [Theory]
     [InlineData("NativeTrainer.asi", "NativeTrainer.asi")]

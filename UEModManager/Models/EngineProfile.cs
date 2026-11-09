@@ -96,7 +96,12 @@ namespace UEModManager.Models
                  "scripthookvdotnet2.xml", "scripthookvdotnet3.xml"]),
             new("RAGENativeUI / LemonUI",
                 [],
-                ["ragenativeui.dll", "lemonui.shvdn2.dll", "lemonui.shvdn3.dll", "nativeui.dll"])
+                ["ragenativeui.dll", "lemonui.shvdn2.dll", "lemonui.shvdn3.dll", "nativeui.dll"]),
+            // 多个 MOD 对 mods 里 update.rpf 的修改（追加载具登记 dlclist、OIV 改档案内文件）
+            // 部署时按加载顺序合成一份，不是互相覆盖
+            new("按启用的 MOD 合成的 update.rpf",
+                ["mods/update/update.rpf"],
+                [])
         ];
 
         /// <summary>文件分组优先级扩展名，靠前的优先作为组名。</summary>

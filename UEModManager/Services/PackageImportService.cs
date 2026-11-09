@@ -12,6 +12,7 @@ using UEModManager.Models;
 using UEModManager.Services.Conflict;
 using UEModManager.Services.Detection;
 using UEModManager.Services.Import;
+using UEModManager.Services.Gta5.Rpf;
 using UEModManager.Services.Security;
 using UEModManager.Localization;
 using IOPath = System.IO.Path;
@@ -752,7 +753,7 @@ namespace UEModManager.Services
 
             if (IsGta5)
             {
-                results.Add(await ImportGta5PackageAsync(keptFiles, rootDirectory, archiveName, sourcePath));
+                results.AddRange(await ImportGta5PackageAsync(keptFiles, rootDirectory, archiveName, sourcePath));
                 return;
             }
 
@@ -832,23 +833,39 @@ namespace UEModManager.Services
         /// 不在通用锚点表里，会被当成包装目录剥掉。
         /// 一律定型为插件：mods/ 文件夹的 .rpf 副本按扩展名会被判成"配置"，
         /// 而配置包同目标会被合并只部署一份，不适合整份 rpf。
+        ///
+        /// 第二期：压缩包里是 OIV（.oiv 文件，或解开的 assembly.xml + content/）就按 OIV 安装；
+        /// 带 dlc.rpf 的追加 DLC 放进 mods\update\x64\dlcpacks\ 并附一个"往 dlclist.xml 登记"的档案补丁。
         /// </summary>
-        private async Task<PackageImportResult> ImportGta5PackageAsync(
+        private async Task<List<PackageImportResult>> ImportGta5PackageAsync(
             List<string> keptFiles, string rootDirectory, string archiveName, string sourcePath)
         {
+            // 解开的 OIV：assembly.xml 旁边有 content/
+            var assembly = keptFiles.FirstOrDefault(f =>
+                string.Equals(IOPath.GetFileName(f), OivPackageParser.AssemblyFileName, StringComparison.OrdinalIgnoreCase)
+                && Directory.Exists(IOPath.Combine(IOPath.GetDirectoryName(f)!, OivPackageParser.ContentDirectory)));
+            if (assembly != null)
+                return [await ImportOivDirectoryAsync(IOPath.GetDirectoryName(assembly)!, archiveName, sourcePath)];
+
+            // 压缩包里装着 .oiv
+            var oivFiles = keptFiles.Where(f => IOPath.GetExtension(f).Equals(".oiv", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (oivFiles.Count > 0)
+            {
+                var oivResults = new List<PackageImportResult>();
+                foreach (var oiv in oivFiles)
+                    oivResults.Add(await ImportOivFileAsync(oiv, sourcePath));
+                return oivResults;
+            }
+
             var relativeBySource = keptFiles.ToDictionary(
                 f => f,
                 f => IOPath.GetRelativePath(rootDirectory, f),
                 StringComparer.OrdinalIgnoreCase);
-            var plan = Gta5ModLayout.Plan(relativeBySource.Values.ToList());
+            var plan = Gta5ModLayout.Plan(relativeBySource.Values.ToList(), archiveName);
             if (plan.IsRejected)
             {
                 _logger.LogInformation("拒收 GTA5 MOD {Name}: {Reason}", archiveName, plan.RejectionReason);
-                return new PackageImportResult
-                {
-                    Success = false,
-                    ErrorMessage = UiText.Interpolate($"“{archiveName}”：{UiText.Get(plan.RejectionReason!)}")
-                };
+                return [Gta5Rejected(archiveName, UiText.Get(plan.RejectionReason!))];
             }
 
             var sourceByRelative = relativeBySource.ToDictionary(p => p.Value, p => p.Key, StringComparer.OrdinalIgnoreCase);
@@ -856,33 +873,54 @@ namespace UEModManager.Services
                 f => sourceByRelative[f.SourceRelativePath], f => f.InstallPath, StringComparer.OrdinalIgnoreCase);
             var files = installPaths.Keys.ToList();
 
-            _logger.LogInformation("导入 GTA5 MOD {Name}: {Count} 个文件（{Skipped} 个说明/预览不部署）",
-                archiveName, files.Count, keptFiles.Count - files.Count);
+            _logger.LogInformation("导入 GTA5 MOD {Name}: {Count} 个文件（{Skipped} 个说明/预览不部署），追加 DLC {Dlc}",
+                archiveName, files.Count, keptFiles.Count - files.Count, string.Join(", ", plan.DlcPacks));
 
             var packageName = EnsureUniquePackageKey(archiveName);
-            return await ImportFilesAsPackageAsync(
-                packageName, files, rootDirectory, sourcePath, targetRootPath: null,
-                keepDirectoryStructure: true, kindOverride: PackageKind.Plugin, installPaths: installPaths);
+            if (plan.DlcPacks.Count == 0)
+            {
+                return
+                [
+                    await ImportFilesAsPackageAsync(
+                        packageName, files, rootDirectory, sourcePath, targetRootPath: null,
+                        keepDirectoryStructure: true, kindOverride: PackageKind.Plugin, installPaths: installPaths)
+                ];
+            }
+
+            // 追加 DLC：dlc.rpf 是普通文件；dlclist.xml 的登记做成 update.rpf 的补丁，部署时与其他 MOD 的登记合并
+            var patch = new Gta5ArchivePatch { Archive = Gta5ArchivePaths.UpdateArchive };
+            patch.Operations.AddRange(plan.DlcPacks.Select(Gta5PatchOperation.AddDlcPack));
+            return
+            [
+                await ImportGta5ComposedPackageAsync(packageName, sourcePath,
+                    installPaths.Select(p => (p.Key, p.Value)).ToList(),
+                    [(patch, (IReadOnlyDictionary<string, byte[]>)new Dictionary<string, byte[]>())])
+            ];
         }
 
         /// <summary>
-        /// GTA5 的单文件导入：压缩包走整包导入；.oiv / .rpf / 松散资源拒收；
-        /// .asi / .dll 进游戏根，.cs / .vb 脚本进 scripts/。
+        /// GTA5 的单文件导入：压缩包走整包导入；.oiv 按 OIV 安装；dlc.rpf 按追加 DLC（DLC 名取所在文件夹名）；
+        /// 替换原版的 .rpf / 松散资源拒收；.asi / .dll 进游戏根，.cs / .vb 脚本进 scripts/。
         /// </summary>
         private async Task<List<PackageImportResult>> ImportGta5FileAsync(string filePath, string? targetRootPath)
         {
+            var fileName = IOPath.GetFileName(filePath);
+            if (IOPath.GetExtension(filePath).Equals(".oiv", StringComparison.OrdinalIgnoreCase))
+                return [await ImportOivFileAsync(filePath, filePath)];
+
+            if (string.Equals(fileName, "dlc.rpf", StringComparison.OrdinalIgnoreCase))
+            {
+                var packDirectory = IOPath.GetDirectoryName(filePath) ?? string.Empty;
+                var root = IOPath.GetDirectoryName(packDirectory) ?? packDirectory;
+                var name = IOPath.GetFileName(packDirectory);
+                return await ImportGta5PackageAsync([filePath], root, string.IsNullOrEmpty(name) ? "addon" : name, filePath);
+            }
+
             var rejection = Gta5ModLayout.ClassifySingleFileRejection(filePath);
             if (rejection != null)
             {
                 _logger.LogInformation("拒收 GTA5 文件 {Path}: {Reason}", filePath, rejection);
-                return
-                [
-                    new PackageImportResult
-                    {
-                        Success = false,
-                        ErrorMessage = UiText.Interpolate($"“{IOPath.GetFileName(filePath)}”：{UiText.Get(rejection)}")
-                    }
-                ];
+                return [Gta5Rejected(fileName, UiText.Get(rejection))];
             }
 
             var kind = ImportFileKindClassifier.Classify(filePath, EngineConfig.DirectImportExtensions);
@@ -896,7 +934,7 @@ namespace UEModManager.Services
                     new PackageImportResult
                     {
                         Success = false,
-                        ErrorMessage = UiText.Interpolate($"“{IOPath.GetFileName(filePath)}”不是 MOD 文件（说明、图片或网页），已跳过")
+                        ErrorMessage = UiText.Interpolate($"“{fileName}”不是 MOD 文件（说明、图片或网页），已跳过")
                     }
                 ];
             }
@@ -913,6 +951,168 @@ namespace UEModManager.Services
                     packageName, [filePath], directory, filePath, targetRootPath: null,
                     keepDirectoryStructure: true, kindOverride: PackageKind.Plugin, installPaths: installPaths)
             ];
+        }
+
+        private static PackageImportResult Gta5Rejected(string name, string reason)
+            => new() { Success = false, ErrorMessage = UiText.Interpolate($"“{name}”：{reason}") };
+
+        /// <summary>导入 .oiv 文件：解压到临时目录后按 OIV 目录导入。</summary>
+        private async Task<PackageImportResult> ImportOivFileAsync(string oivPath, string sourcePath)
+        {
+            _objectStore.EnsureInitialized();
+            var tempDir = IOPath.Combine(_objectStore.RepositoryRoot, ".import-tmp", $"oiv_{Guid.NewGuid():N}");
+            try
+            {
+                Directory.CreateDirectory(tempDir);
+                try
+                {
+                    // .NET 的 ExtractToDirectory 会拒绝解压到目标目录之外的条目（zip-slip）
+                    ZipFile.ExtractToDirectory(oivPath, tempDir);
+                }
+                catch (Exception ex) when (ex is InvalidDataException or IOException)
+                {
+                    return Gta5Rejected(IOPath.GetFileName(oivPath), UiText.Get("OIV 包不是有效的 zip 文件，可能已损坏"));
+                }
+                return await ImportOivDirectoryAsync(tempDir, IOPath.GetFileNameWithoutExtension(oivPath), sourcePath);
+            }
+            finally
+            {
+                try
+                {
+                    if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "删除 OIV 临时目录失败，将在下次导入时回收: {Dir}", tempDir);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 按 OIV 规范导入（规则见 <see cref="OivPackageParser"/>）：校验全部通过才入库，
+        /// 任何一条做不到就整包拒收并列出原因。档案外的文件按重定向后的位置落盘，
+        /// 档案内的修改做成补丁，部署时由合成器在 mods 里的副本上应用。
+        /// </summary>
+        private async Task<PackageImportResult> ImportOivDirectoryAsync(string oivRoot, string fallbackName, string sourcePath)
+        {
+            var assemblyPath = IOPath.Combine(oivRoot, OivPackageParser.AssemblyFileName);
+            if (!File.Exists(assemblyPath))
+                return Gta5Rejected(fallbackName, UiText.Get("OIV 包里没有 assembly.xml"));
+
+            var contentRoot = IOPath.Combine(oivRoot, OivPackageParser.ContentDirectory);
+            string ContentPath(string source) => PathSanitizer.SafeCombine(contentRoot, source.Replace('/', IOPath.DirectorySeparatorChar));
+
+            var plan = OivPackageParser.Parse(await File.ReadAllTextAsync(assemblyPath), source =>
+            {
+                try { return File.Exists(ContentPath(source)); }
+                catch (ArgumentException) { return false; }
+            });
+            if (!plan.IsValid)
+            {
+                _logger.LogInformation("拒收 OIV {Name}: {Errors}", plan.Name, string.Join(" | ", plan.Errors));
+                var reasons = string.Join("\n", plan.Errors.Take(8).Select(e => "• " + e));
+                if (plan.Errors.Count > 8) reasons += UiText.Interpolate($"\n… 共 {plan.Errors.Count} 处");
+                return Gta5Rejected(fallbackName, UiText.Interpolate($"这个 OIV 包有管理器做不到的操作，为避免装一半，整包没有导入：\n{reasons}"));
+            }
+
+            var patches = new List<(Gta5ArchivePatch Patch, IReadOnlyDictionary<string, byte[]> Payloads)>();
+            foreach (var patch in plan.Patches)
+            {
+                var payloads = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+                foreach (var id in PayloadIds(patch.Operations))
+                    payloads[id] = await File.ReadAllBytesAsync(ContentPath(id));
+                patches.Add((patch, payloads));
+            }
+
+            var displayName = string.IsNullOrWhiteSpace(plan.Name) || plan.Name == "OIV" ? fallbackName : plan.Name;
+            var packageName = EnsureUniquePackageKey(PathSanitizer.SanitizeSegment(displayName));
+            _logger.LogInformation("导入 OIV {Name}: {Files} 个文件，{Archives} 个档案补丁", displayName, plan.Files.Count, patches.Count);
+            return await ImportGta5ComposedPackageAsync(packageName, sourcePath,
+                plan.Files.Select(f => (ContentPath(f.Source), f.Target)).ToList(), patches);
+
+            static IEnumerable<string> PayloadIds(IEnumerable<Gta5PatchOperation> operations)
+                => operations.SelectMany(op => op.Kind == "archive"
+                        ? PayloadIds(op.Operations ?? [])
+                        : op.Payload != null ? [op.Payload] : Array.Empty<string>())
+                    .Distinct(StringComparer.Ordinal);
+        }
+
+        /// <summary>
+        /// 入库一个"普通文件 + 档案补丁"的 GTA5 包：补丁存成 <c>&lt;目标&gt;.gta5patch</c>，
+        /// Artifact 的目标就是 mods 里的档案（如 <c>mods\update\update.rpf</c>），部署视图据此合成。
+        /// </summary>
+        private Task<PackageImportResult> ImportGta5ComposedPackageAsync(
+            string packageName, string sourcePath,
+            IReadOnlyList<(string Source, string Target)> files,
+            IReadOnlyList<(Gta5ArchivePatch Patch, IReadOnlyDictionary<string, byte[]> Payloads)> patches)
+        {
+            return ImportWithCompensationAsync(packageName, async () =>
+            {
+                var package = new Package
+                {
+                    PackageKey = packageName,
+                    DisplayName = packageName,
+                    Kind = PackageKind.Plugin,
+                    Tags = new List<string> { DetectCategory(packageName) },
+                    HostGameName = _gameConfig.CurrentGameName ?? "Unknown",
+                    ImportSourcePath = sourcePath,
+                    TargetRootPath = null,
+                    PreservesInstallLayout = true,
+                };
+
+                long total = 0;
+                var hashed = new List<string>();
+                foreach (var (source, target) in files)
+                {
+                    var relative = ArchiveTargetPathResolver.NormalizeGameRelativePath(target);
+                    if (string.IsNullOrWhiteSpace(relative)) continue;
+                    var (relPath, hash, size) = await _objectStore.StoreFileAsync(packageName, source, relative);
+                    total += size;
+                    hashed.Add(source);
+                    package.Artifacts.Add(new PackageArtifact
+                    {
+                        PackageId = package.Id, RelativeSourcePath = relPath, RelativeTargetPath = relative,
+                        FileName = IOPath.GetFileName(source), FileSize = size, FileHash = hash,
+                        ArtifactType = DetectArtifactType(source),
+                    });
+                }
+
+                var temp = IOPath.Combine(_objectStore.RepositoryRoot, ".import-tmp", $"patch_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(temp);
+                try
+                {
+                    foreach (var (patch, payloads) in patches)
+                    {
+                        var target = ArchiveTargetPathResolver.NormalizeGameRelativePath(patch.ModsTarget);
+                        var bundle = IOPath.Combine(temp, Guid.NewGuid().ToString("N") + Gta5PatchBundle.Extension);
+                        await File.WriteAllBytesAsync(bundle, Gta5PatchBundle.Write(patch, payloads));
+                        var (relPath, hash, size) = await _objectStore.StoreFileAsync(
+                            packageName, bundle, target + Gta5PatchBundle.Extension);
+                        total += size;
+                        hashed.Add(bundle);
+                        package.Artifacts.Add(new PackageArtifact
+                        {
+                            PackageId = package.Id, RelativeSourcePath = relPath, RelativeTargetPath = target,
+                            FileName = IOPath.GetFileName(target) + Gta5PatchBundle.Extension, FileSize = size, FileHash = hash,
+                            ArtifactType = ArtifactType.PluginFile,
+                        });
+                    }
+
+                    package.TotalSize = total;
+                    if (hashed.Count > 0) package.ContentHash = await ObjectStore.ComputeContentHashAsync(hashed);
+                }
+                finally
+                {
+                    try { Directory.Delete(temp, true); } catch (IOException) { }
+                }
+
+                if (package.Artifacts.Count == 0)
+                    return new PackageImportResult { Success = false, ErrorMessage = UiText.Get("没有可安装的内容") };
+
+                await _repository.RegisterPackageAsync(package);
+                PackageImported?.Invoke(package);
+                return new PackageImportResult { Success = true, Package = package };
+            });
         }
 
         private string? ReadModInfo(string path)

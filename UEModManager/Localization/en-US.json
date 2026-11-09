@@ -860,10 +860,13 @@
   "ScriptHookV 本体": "ScriptHookV itself",
   "ScriptHookVDotNet 本体": "ScriptHookVDotNet itself",
   "代理 DLL（ASI 加载器入口），游戏启动时会被加载": "Proxy DLL (ASI loader entry), loaded when the game starts",
-  "这是 OpenIV 的 .oiv 安装包。它要往游戏原版 .rpf 里写文件，管理器这一期还不支持（不会改动任何原版文件）。请用 OpenIV 的「Package Installer」安装，并选择安装到 mods 文件夹。": "This is an OpenIV .oiv package. It writes into the game's original .rpf files, which the manager does not support yet (it never modifies original files). Install it with OpenIV's Package Installer and choose the mods folder.",
   "这个 MOD 是直接替换游戏原版 .rpf 的，管理器不会改动原版文件，所以这一期不支持。如果作者提供了 mods 文件夹版本，请导入那个版本；或用 OpenIV 把文件放进 mods 文件夹里的副本，再把 mods 文件夹打包导入。": "This mod replaces the game's original .rpf files. The manager never modifies original files, so it is not supported yet. Import the author's mods-folder version if there is one, or use OpenIV to put it into a copy inside the mods folder and import that mods folder as an archive.",
-  "这是附加 DLC（dlcpacks）MOD，需要修改 update.rpf 里的 dlclist.xml 才能加载，管理器这一期还不支持。请用 OpenIV 按作者说明安装到 mods 文件夹。": "This is an add-on DLC (dlcpacks) mod. It needs dlclist.xml inside update.rpf to be edited, which the manager does not support yet. Install it into the mods folder with OpenIV following the author's instructions.",
   "这个 MOD 是一组游戏资源文件（.ytd / .yft 等），要用 OpenIV 替换进 .rpf 才会生效，单独放进游戏目录游戏读不到，管理器这一期还不支持。如果作者提供了 mods 文件夹版本或 .asi / 脚本版本，请导入那个版本。": "This mod is a set of game asset files (.ytd / .yft, etc.) that only work when replaced into an .rpf with OpenIV; the game will not read them from the game folder. The manager does not support this yet. Import a mods-folder, .asi or script version if the author provides one.",
   "压缩包里没有能装进 GTA5 的文件（只有说明或图片）。": "The archive contains nothing that can be installed into GTA V (only readme files or images).",
-  "一键安装": "One-click install"
+  "一键安装": "One-click install",
+  "这是 OpenIV 的 .oiv 安装包，请直接导入 .oiv 文件本身。": "This is an OpenIV .oiv package. Import the .oiv file itself.",
+  "这个附加 DLC 的目录结构看不懂（dlcpacks 里没有 dlc.rpf）。请检查压缩包，或按作者说明用 OpenIV 安装到 mods 文件夹。": "This add-on DLC has an unrecognized layout (no dlc.rpf in dlcpacks). Check the archive, or install it into the mods folder with OpenIV as the author describes.",
+  "OIV 包不是有效的 zip 文件，可能已损坏": "The OIV package is not a valid zip file and may be damaged",
+  "OIV 包里没有 assembly.xml": "The OIV package has no assembly.xml",
+  "没有可安装的内容": "Nothing to install"
 }

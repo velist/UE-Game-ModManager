@@ -18,6 +18,12 @@ namespace UEModManager.Services.Import
         /// <summary>是否被拒收。</summary>
         public bool IsRejected => RejectionReason != null;
 
+        /// <summary>
+        /// 追加 DLC：dlc.rpf 已放进 <c>mods\update\x64\dlcpacks\&lt;名字&gt;\</c>，
+        /// 还要在 mods 那份 update.rpf 的 <c>common\data\dlclist.xml</c> 里登记这些名字（由合成器完成）。
+        /// </summary>
+        public IReadOnlyList<string> DlcPacks { get; init; } = [];
+
         internal static Gta5InstallPlan Reject(string reason) => new([], reason);
     }
 
@@ -35,8 +41,10 @@ namespace UEModManager.Services.Import
     /// <item><b>OpenIV 的 mods 文件夹</b>：压缩包自带 <c>mods/...</c> 结构的原样落到游戏根 <c>mods/</c> 下
     /// （那里是原版 rpf 的副本，由 OpenIV.asi 重定向读取）。</item>
     /// </list>
-    /// 拒收（给出中文说明）：<c>.oiv</c> 安装包、替换原版的裸 <c>.rpf</c>、需要改 <c>dlclist.xml</c> 的 dlcpacks、
-    /// 只能用 OpenIV 替换进 rpf 的松散资源（<c>.ytd</c>/<c>.yft</c>…）。
+    /// <item><b>追加 DLC（第二期）</b>：<c>dlc.rpf</c> 所在的包目录放进 <c>mods\update\x64\dlcpacks\&lt;名字&gt;\</c>，
+    /// 名字记进 <see cref="Gta5InstallPlan.DlcPacks"/>，由合成器在 mods 那份 update.rpf 的 dlclist.xml 里登记。</item>
+    /// 拒收（给出中文说明）：替换原版的裸 <c>.rpf</c>、只能用 OpenIV 替换进 rpf 的松散资源（<c>.ytd</c>/<c>.yft</c>…）。
+    /// <c>.oiv</c> 由导入服务交给 <c>OivPackageParser</c>，不走这里。
     /// </summary>
     public static class Gta5ModLayout
     {
@@ -97,20 +105,18 @@ namespace UEModManager.Services.Import
         /// <summary>没有扩展名的说明文件（LICENSE / README / CHANGELOG）。</summary>
         private static readonly string[] DocumentNamePrefixes = ["readme", "license", "licence", "changelog", "credits"];
 
-        /// <summary>OIV 安装包。</summary>
+        /// <summary>OIV 安装包混在普通压缩包里（应由导入服务先按 OIV 处理）。</summary>
         public const string OivRejection =
-            "这是 OpenIV 的 .oiv 安装包。它要往游戏原版 .rpf 里写文件，管理器这一期还不支持（不会改动任何原版文件）。" +
-            "请用 OpenIV 的「Package Installer」安装，并选择安装到 mods 文件夹。";
+            "这是 OpenIV 的 .oiv 安装包，请直接导入 .oiv 文件本身。";
 
         /// <summary>替换原版 rpf。</summary>
         public const string RpfReplaceRejection =
             "这个 MOD 是直接替换游戏原版 .rpf 的，管理器不会改动原版文件，所以这一期不支持。" +
             "如果作者提供了 mods 文件夹版本，请导入那个版本；或用 OpenIV 把文件放进 mods 文件夹里的副本，再把 mods 文件夹打包导入。";
 
-        /// <summary>需要改 dlclist.xml 的附加 DLC。</summary>
+        /// <summary>dlcpacks 里有 dlc.rpf 以外的 rpf，结构看不懂。</summary>
         public const string DlcPackRejection =
-            "这是附加 DLC（dlcpacks）MOD，需要修改 update.rpf 里的 dlclist.xml 才能加载，管理器这一期还不支持。" +
-            "请用 OpenIV 按作者说明安装到 mods 文件夹。";
+            "这个附加 DLC 的目录结构看不懂（dlcpacks 里没有 dlc.rpf）。请检查压缩包，或按作者说明用 OpenIV 安装到 mods 文件夹。";
 
         /// <summary>只能替换进 rpf 的松散资源。</summary>
         public const string LooseAssetRejection =
@@ -130,14 +136,15 @@ namespace UEModManager.Services.Import
 
         /// <summary>
         /// 单个文件直接拖进来（不是压缩包、不是文件夹）时：拒收原因，可以导入时返回 null。
+        /// <c>.oiv</c> 与 <c>dlc.rpf</c> 由导入服务分别按 OIV / 追加 DLC 处理，这里放行。
         /// </summary>
         public static string? ClassifySingleFileRejection(string filePath)
         {
             var ext = Path.GetExtension(filePath ?? string.Empty);
-            if (ext.Equals(".oiv", StringComparison.OrdinalIgnoreCase)) return OivRejection;
+            if (ext.Equals(".oiv", StringComparison.OrdinalIgnoreCase)) return null;
             if (ext.Equals(".rpf", StringComparison.OrdinalIgnoreCase))
                 return string.Equals(Path.GetFileName(filePath), "dlc.rpf", StringComparison.OrdinalIgnoreCase)
-                    ? DlcPackRejection
+                    ? null
                     : RpfReplaceRejection;
             if (RageAssetExtensions.Contains(ext)) return LooseAssetRejection;
             return null;
@@ -156,7 +163,8 @@ namespace UEModManager.Services.Import
         /// 为一次导入（一个压缩包或文件夹）计划安装位置。
         /// </summary>
         /// <param name="sourceRelativePaths">已按 <see cref="ShouldImport"/> 筛过的文件，相对解压根。</param>
-        public static Gta5InstallPlan Plan(IReadOnlyList<string> sourceRelativePaths)
+        /// <param name="fallbackPackName">dlc.rpf 直接放在压缩包根上、没有包目录时用的 DLC 名（压缩包名）。</param>
+        public static Gta5InstallPlan Plan(IReadOnlyList<string> sourceRelativePaths, string? fallbackPackName = null)
         {
             if (sourceRelativePaths == null) throw new ArgumentNullException(nameof(sourceRelativePaths));
 
@@ -174,8 +182,36 @@ namespace UEModManager.Services.Import
                 && entries.Any(e => e.Parts.Take(e.Parts.Length - 1).Any(p => p.Equals("content", StringComparison.OrdinalIgnoreCase))))
                 return Gta5InstallPlan.Reject(OivRejection);
 
+            // 0. 追加 DLC：dlc.rpf 所在目录就是一个 DLC 包，整目录放进 mods\update\x64\dlcpacks\<名字>\。
+            //    自带完整 mods 文件夹（含 mods\update\update.rpf，dlclist 已经改好）的导出物原样处理，不登记。
+            var shipsUpdateRpf = entries.Any(e => e.Parts.Length >= 3
+                && e.Parts[^1].Equals("update.rpf", StringComparison.OrdinalIgnoreCase)
+                && e.Parts[^2].Equals("update", StringComparison.OrdinalIgnoreCase)
+                && e.Parts[^3].Equals(ModsDirectory, StringComparison.OrdinalIgnoreCase));
+            var dlcPacks = new List<string>();
+            if (!shipsUpdateRpf)
+            {
+                foreach (var dlc in entries.Where(e => e.Name.Equals("dlc.rpf", StringComparison.OrdinalIgnoreCase)).ToList())
+                {
+                    if (dlc.Install != null) continue;
+                    var packDirectory = dlc.Parts[..^1];
+                    var packName = UEModManager.Services.Gta5.Rpf.Gta5DlcList.NormalizePackName(
+                        packDirectory.Length > 0 ? packDirectory[^1] : fallbackPackName ?? "addon");
+                    var members = packDirectory.Length == 0
+                        ? [dlc]
+                        : entries.Where(e => e.Install == null && StartsWithDirectory(e.Parts, packDirectory)).ToList();
+                    foreach (var member in members)
+                    {
+                        member.IsDlcPack = true;
+                        member.Install = Join(new[] { ModsDirectory, "update", "x64", "dlcpacks", packName }
+                            .Concat(member.Parts.Skip(packDirectory.Length)));
+                    }
+                    if (!dlcPacks.Contains(packName)) dlcPacks.Add(packName);
+                }
+            }
+
             // 1. 带锚点的文件：锚点之前是包装层，锚点所在那一层就是游戏根
-            foreach (var entry in entries)
+            foreach (var entry in entries.Where(e => e.Install == null))
                 entry.AnchorIndex = FindAnchor(entry.Parts);
 
             // 锚点落在别的文件的包装层里时作废：LSPDFR/Grand Theft Auto V/RAGEPluginHook.exe 唯一的"锚点"
@@ -237,9 +273,7 @@ namespace UEModManager.Services.Import
                 return Gta5InstallPlan.Reject(LooseAssetRejection);
 
             // 3. rpf：只接受 mods/ 里的副本；dlcpacks 只接受自带 dlclist（mods/update/update.rpf）的完整 mods 文件夹
-            var shipsUpdateRpf = entries.Any(e => IsUnder(e.Install!, ModsDirectory)
-                && string.Equals(e.Install, Join([ModsDirectory, "update", "update.rpf"]), StringComparison.OrdinalIgnoreCase));
-            foreach (var entry in entries.Where(e => HasExtension(e.Name, ".rpf")))
+            foreach (var entry in entries.Where(e => HasExtension(e.Name, ".rpf") && !e.IsDlcPack))
             {
                 var underMods = IsUnder(entry.Install!, ModsDirectory);
                 var isDlc = entry.Name.Equals("dlc.rpf", StringComparison.OrdinalIgnoreCase)
@@ -257,7 +291,7 @@ namespace UEModManager.Services.Import
                 .Select(e => new Gta5PlannedFile(e.Source, e.Install!))
                 .ToList();
 
-            return files.Count == 0 ? Gta5InstallPlan.Reject(EmptyRejection) : new Gta5InstallPlan(files, null);
+            return files.Count == 0 ? Gta5InstallPlan.Reject(EmptyRejection) : new Gta5InstallPlan(files, null) { DlcPacks = dlcPacks };
         }
 
         private sealed class Entry(string source, string[] parts)
@@ -268,6 +302,7 @@ namespace UEModManager.Services.Import
             public string? Install { get; set; }
             public bool IsTopLevel { get; set; }
             public int AnchorIndex { get; set; } = -1;
+            public bool IsDlcPack { get; set; }
         }
 
         private static bool IsAnchor(string segment)

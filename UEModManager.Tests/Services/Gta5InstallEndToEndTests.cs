@@ -78,10 +78,11 @@ public sealed class Gta5InstallEndToEndTests : IDisposable
         var moddedUpdate = Path.Combine("mods", "update", "update.rpf");
         Assert.Equal([moddedUpdate], modsFolder.Artifacts.Select(a => a.RelativeTargetPath));
 
-        // ⑤ 拒收：.oiv、替换原版 rpf、dlcpacks
-        await AssertRejectedAsync(f, CreateFile("Car Pack.oiv", "OIV"), "OpenIV");
+        // ⑤ 拒收：坏的 .oiv、替换原版 rpf、只能替换进 rpf 的松散资源
+        // .oiv 第二期起按 OIV 安装；不是 zip 的坏包给出明确原因
+        await AssertRejectedAsync(f, CreateFile("Car Pack.oiv", "OIV"), "zip");
         await AssertRejectedAsync(f, CreateArchive("Better Sky", new() { ["Better Sky/update/update.rpf"] = "X" }), "原版");
-        await AssertRejectedAsync(f, CreateArchive("Lambo", new() { ["Lambo/dlcpacks/lambo/dlc.rpf"] = "X" }), "dlclist");
+        await AssertRejectedAsync(f, CreateArchive("HD Police", new() { ["HD Police/police.ytd"] = "X" }), "OpenIV");
         await AssertRejectedAsync(f, CreateFile("x64v.rpf", "X"), "原版");
 
         // ⑥ 启用并部署
