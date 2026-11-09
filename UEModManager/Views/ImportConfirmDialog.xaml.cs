@@ -119,9 +119,15 @@ namespace UEModManager.Views
             CheckConflicts();
         }
 
+        /// <summary>
+        /// RE 引擎的插件/配置不需要玩家填安装目录：.lua 进 reframework/autorun/、natives/ 原样进游戏根，
+        /// 由导入服务按 ReEngineModLayout 定位。默认值 Binaries/Win64 是 UE 的目录，填进去反而装错。
+        /// </summary>
+        private bool LayoutDecidesTargetPath => _gameConfig.CurrentEngineType == EngineType.REEngine;
+
         private void UpdateTargetPathPanel()
         {
-            var hasNonMod = _fileEntries.Any(f => f.Kind != PackageKind.Mod && f.ShouldImport);
+            var hasNonMod = _fileEntries.Any(f => f.Kind != PackageKind.Mod && f.ShouldImport) && !LayoutDecidesTargetPath;
             TargetPathPanel.Visibility = hasNonMod ? Visibility.Visible : Visibility.Collapsed;
             if (!hasNonMod || !string.IsNullOrWhiteSpace(TargetPathTextBox.Text))
                 return;
@@ -275,8 +281,9 @@ namespace UEModManager.Views
             var toImport = selectedEntries.Select(f => f.FilePath).ToArray();
             if (toImport.Length == 0) return;
 
-            var targetRootPath = NormalizeTargetPath(TargetPathTextBox.Text);
-            if (selectedEntries.Any(f => f.Kind != PackageKind.Mod) && string.IsNullOrWhiteSpace(targetRootPath))
+            var targetRootPath = LayoutDecidesTargetPath ? null : NormalizeTargetPath(TargetPathTextBox.Text);
+            if (!LayoutDecidesTargetPath
+                && selectedEntries.Any(f => f.Kind != PackageKind.Mod) && string.IsNullOrWhiteSpace(targetRootPath))
             {
                 CyberMessageBox.Show(this, UiText.Get("插件/配置文件需要指定安装目录。"), UiText.Get("缺少目标目录"), MessageBoxButton.OK, MessageBoxImage.Warning);
                 TargetPathTextBox.Focus();
@@ -356,6 +363,14 @@ namespace UEModManager.Views
             var nonModTargetPath = NormalizeTargetPath(TargetPathTextBox.Text);
             PluginPathText.Text = string.IsNullOrEmpty(nonModTargetPath) ? UiText.Get("未配置") : Path.Combine(_gameConfig.CurrentGamePath ?? "游戏根目录", nonModTargetPath);
             ConfigPathText.Text = string.IsNullOrEmpty(nonModTargetPath) ? UiText.Get("未配置") : Path.Combine(_gameConfig.CurrentGamePath ?? "游戏根目录", nonModTargetPath);
+            if (LayoutDecidesTargetPath)
+            {
+                // RE：插件/配置按自带的 natives/、reframework/ 路径相对游戏根安装
+                var gameRoot = string.IsNullOrEmpty(_gameConfig.CurrentGamePath) ? UiText.Get("未配置") : _gameConfig.CurrentGamePath;
+                PluginPathText.Text = gameRoot;
+                ConfigPathText.Text = gameRoot;
+                nonModTargetPath = _gameConfig.CurrentGamePath;
+            }
 
             bool hasMod = _fileEntries.Any(f => f.Kind == PackageKind.Mod && f.ShouldImport);
             bool hasPlugin = _fileEntries.Any(f => f.Kind == PackageKind.Plugin && f.ShouldImport);

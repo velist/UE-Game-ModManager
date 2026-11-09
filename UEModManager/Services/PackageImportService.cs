@@ -96,6 +96,12 @@ namespace UEModManager.Services
         /// </summary>
         private EngineProfile EngineConfig => EngineProfile.Get(_gameConfig.CurrentEngineType);
 
+        /// <summary>
+        /// 当前游戏是 RE 引擎：安装位置由 <see cref="ReEngineModLayout"/> 决定 ——
+        /// pak 进 pak_mods/，natives/ 与 reframework/ 按原路径进游戏根。
+        /// </summary>
+        private bool IsReEngine => _gameConfig.CurrentEngineType == EngineType.REEngine;
+
         // ─── 主导入入口 ───
 
         /// <summary>
@@ -152,6 +158,18 @@ namespace UEModManager.Services
                 if (isDirectory)
                 {
                     results = await ImportFolderAsync(filePath, targetRootPath);
+                    return results;
+                }
+
+                if (IsReEngine && ReEngineModLayout.IsVersionedLooseAsset(filePath))
+                {
+                    _logger.LogInformation("拒收缺少 natives 路径的 RE 松散资源: {Path}", filePath);
+                    results.Add(new PackageImportResult
+                    {
+                        Success = false,
+                        ErrorMessage = UiText.Interpolate(
+                            $"“{IOPath.GetFileName(filePath)}”是单个游戏资源文件，缺少 natives 目录结构，装进去游戏也读不到。请导入这个 MOD 的整个压缩包或文件夹")
+                    });
                     return results;
                 }
 
@@ -321,11 +339,17 @@ namespace UEModManager.Services
                 package.TotalSize = size;
                 package.ContentHash = hash;
 
+                // RE：re_chunk_000.pak.patch_002.pak 这类"手动丢进游戏根"用的名字改成包名，
+                // 交给 REFramework 在 pak_mods/ 里自动排号，否则会钉死在可能已被官方补丁占用的号上。
+                var targetName = IsReEngine && kind == PackageKind.Mod
+                    ? ReEngineModLayout.ResolvePakFileName(filePath, fileName)
+                    : IOPath.GetFileName(filePath);
+
                 package.Artifacts.Add(new PackageArtifact
                 {
                     PackageId = package.Id,
                     RelativeSourcePath = relPath,
-                    RelativeTargetPath = IOPath.GetFileName(filePath),
+                    RelativeTargetPath = targetName,
                     FileName = IOPath.GetFileName(filePath),
                     FileSize = size,
                     FileHash = hash,
@@ -482,7 +506,8 @@ namespace UEModManager.Services
                     Tags = new List<string> { DetectCategory(packageName) },
                     HostGameName = gameName,
                     ImportSourcePath = sourcePath,
-                    TargetRootPath = kind == PackageKind.Mod ? null : NormalizeTargetRootPath(targetRootPath),
+                    // RE 的非 MOD 载荷一律相对游戏根（natives/、reframework/ 自带位置），不接受另填的安装目录。
+                    TargetRootPath = kind == PackageKind.Mod || IsReEngine ? null : NormalizeTargetRootPath(targetRootPath),
                     // 保留目录结构的导入（文件夹 / 压缩包整体导入的产物）：
                     // RelativeTargetPath 就是相对游戏根的安装位置，裸文件名即必须在游戏根。
                     // 部署时不得再套包目录，否则 UE4SS / CSharpLoader 的代理 DLL 会被关进子目录。
@@ -507,11 +532,28 @@ namespace UEModManager.Services
                     ? ArchiveTargetPathResolver.StripCommonPrefix(relativePaths)
                     : string.Empty;
 
+                var patchStylePakOrdinal = 0;
                 foreach (var file in files)
                 {
                     var relativePath = keepDirectoryStructure
                         ? ArchiveTargetPathResolver.Resolve(file, tempDir, true, commonPrefix)
                         : IOPath.GetFileName(file);
+
+                    if (IsReEngine)
+                    {
+                        if (keepDirectoryStructure)
+                        {
+                            // natives/、reframework/ 以外的层级是包装或选项名，按 RE 约定归位
+                            relativePath = ReEngineModLayout.ResolveInstallPath(relativePath);
+                            if (ReEngineModLayout.IsMetadata(relativePath)) continue;
+                        }
+                        else if (kind == PackageKind.Mod)
+                        {
+                            var ordinal = ReEngineModLayout.IsPatchStylePakName(relativePath) ? ++patchStylePakOrdinal : 0;
+                            relativePath = ReEngineModLayout.ResolvePakFileName(relativePath, packageName, ordinal);
+                        }
+                    }
+
                     relativePath = ArchiveTargetPathResolver.NormalizeGameRelativePath(relativePath);
                     if (string.IsNullOrWhiteSpace(relativePath)) continue;
 
@@ -584,18 +626,25 @@ namespace UEModManager.Services
                     Tags = new List<string> { DetectCategory(fileName) },
                     HostGameName = gameName,
                     ImportSourcePath = filePath,
-                    TargetRootPath = kind == PackageKind.Mod ? null : NormalizeTargetRootPath(targetRootPath),
+                    TargetRootPath = kind == PackageKind.Mod || IsReEngine ? null : NormalizeTargetRootPath(targetRootPath),
+                    // RE：裸文件的位置由布局规则给出（.lua → reframework/autorun/，dinput8.dll → 游戏根），
+                    // 不再套包目录 —— REFramework 不会去 <游戏根>/<包名>/ 里找脚本。
+                    PreservesInstallLayout = IsReEngine,
                 };
 
                 var (relPath, hash, size) = await _objectStore.StoreFileAsync(fileName, filePath);
                 package.TotalSize = size;
                 package.ContentHash = hash;
 
+                var targetPath = IsReEngine
+                    ? ReEngineModLayout.ResolveInstallPath(IOPath.GetFileName(filePath))
+                    : IOPath.GetFileName(filePath);
+
                 package.Artifacts.Add(new PackageArtifact
                 {
                     PackageId = package.Id,
                     RelativeSourcePath = relPath,
-                    RelativeTargetPath = IOPath.GetFileName(filePath),
+                    RelativeTargetPath = targetPath,
                     FileName = IOPath.GetFileName(filePath),
                     FileSize = size,
                     FileHash = hash,
@@ -676,6 +725,11 @@ namespace UEModManager.Services
             string? targetRootPath, List<PackageImportResult> results)
         {
             var usedPackageNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (IsReEngine && await ImportReEngineModRootsAsync(
+                    keptFiles, rootDirectory, archiveName, sourcePath, targetRootPath, usedPackageNames, results))
+                return;
+
             var units = ArchiveImportUnitResolver.Partition(keptFiles, rootDirectory);
             var multiUnit = units.Count > 1 || (units.Count == 1 && units[0].Name != ArchiveImportUnitResolver.RootUnitName);
 
@@ -710,6 +764,46 @@ namespace UEModManager.Services
             // 没有可用的顶层目录（压缩包根下直接平铺文件）：沿用单包行为。
             await ImportUnitAsync(keptFiles, rootDirectory, archiveName, sourcePath,
                 targetRootPath, usedPackageNames, results);
+        }
+
+        /// <summary>
+        /// RE 引擎按"MOD 根"切包（规则见 <see cref="ReEngineModLayout.PartitionModRoots"/>）：
+        /// 每个含 natives/、reframework/、.pak 或 modinfo.ini 的目录各成一个包，
+        /// Fluffy 多选项压缩包的每个选项因此是独立的包，玩家只启用想要的那个。
+        /// </summary>
+        /// <returns>找不到任何 MOD 根时返回 false，由调用方走通用切分（纯 .lua 脚本包等）。</returns>
+        private async Task<bool> ImportReEngineModRootsAsync(
+            List<string> keptFiles, string rootDirectory, string archiveName, string sourcePath,
+            string? targetRootPath, HashSet<string> usedPackageNames, List<PackageImportResult> results)
+        {
+            var roots = ReEngineModLayout.PartitionModRoots(keptFiles, rootDirectory, archiveName, ReadModInfo);
+            if (roots.Count == 0) return false;
+
+            var assigned = roots.SelectMany(r => r.Files).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var leftovers = keptFiles.Count(f => !assigned.Contains(f) && !ReEngineModLayout.IsModInfoFile(f));
+            _logger.LogInformation(
+                "导入 {Name}: 识别出 {Count} 个 RE MOD（{Roots}），{Leftovers} 个不属于任何 MOD 的文件不导入",
+                archiveName, roots.Count, string.Join(", ", roots.Select(r => r.Name)), leftovers);
+
+            foreach (var root in roots)
+            {
+                await ImportUnitAsync(root.Files, root.RootDirectory, root.Name, sourcePath,
+                    targetRootPath, usedPackageNames, results);
+            }
+            return true;
+        }
+
+        private string? ReadModInfo(string path)
+        {
+            try
+            {
+                return File.ReadAllText(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "读取 modinfo.ini 失败，改用目录名命名: {Path}", path);
+                return null;
+            }
         }
 
         /// <summary>
@@ -756,6 +850,17 @@ namespace UEModManager.Services
                 if (unitFiles.Count == 0) return;
             }
 
+            if (IsReEngine)
+            {
+                // modinfo.ini 与预览图不部署；必须在分组前剔掉，
+                // 否则它们会作为"没被认领的载荷"另成一个装不出任何文件的空包。
+                unitFiles = unitFiles
+                    .Where(f => !ReEngineModLayout.IsMetadata(
+                        ReEngineModLayout.ResolveInstallPath(Path.GetRelativePath(rootDirectory, f))))
+                    .ToList();
+                if (unitFiles.Count == 0) return;
+            }
+
             var modFiles = unitFiles.Where(IsBinaryModFile).ToList();
 
             if (modFiles.Count == 0)
@@ -769,16 +874,21 @@ namespace UEModManager.Services
                 return;
             }
 
-            var groups = ModFileGrouper.SplitByImportScope(modFiles, rootDirectory)
-                .SelectMany(scope => GroupModFilesByPrefix(scope)
-                    .Where(g => g.Value.Count > 0)
-                    .Select(g => new KeyValuePair<string, List<string>>(g.Key, g.Value)))
-                .ToList();
+            var groups = IsReEngine
+                ? GroupReEnginePaks(modFiles, unitName)
+                : ModFileGrouper.SplitByImportScope(modFiles, rootDirectory)
+                    .SelectMany(scope => GroupModFilesByPrefix(scope)
+                        .Where(g => g.Value.Count > 0)
+                        .Select(g => new KeyValuePair<string, List<string>>(g.Key, g.Value)))
+                    .ToList();
 
             var index = 1;
             foreach (var group in groups)
             {
-                var packageName = DetermineGroupName(group.Value) ?? group.Key ?? $"{unitName}_{index}";
+                // RE 的 pak 名常是 re_chunk_000.pak.patch_002.pak，拿它当包名毫无意义；
+                // 单元（MOD 根）名才是 MOD 的真名。
+                var packageName = (IsReEngine && groups.Count == 1 ? unitName : null)
+                    ?? DetermineGroupName(group.Value) ?? group.Key ?? $"{unitName}_{index}";
                 packageName = EnsureUniquePackageName(packageName, usedPackageNames);
 
                 results.Add(await ImportFilesAsPackageAsync(
@@ -800,6 +910,29 @@ namespace UEModManager.Services
                     packageName, unclaimed, rootDirectory, sourcePath, targetRootPath,
                     keepDirectoryStructure: true, kindOverride: KindForPayload(unclaimed)));
             }
+        }
+
+        /// <summary>
+        /// RE 的 pak 分组：同一个 MOD 根里的 pak 就是同一个 MOD。
+        ///
+        /// 不能用通用的按基础名分组：它按 UE 习惯剥 <c>_数字</c> 后缀，
+        /// <c>re_chunk_000.pak.patch_001.pak</c> 与 <c>…patch_002.pak</c> 都变成 <c>re_chunk_000.pak.patch</c>，
+        /// 两个不相干的 MOD 被并进同一个包。只有一个根里平铺了多个"有自己名字"的 pak
+        /// （合集包）才按文件拆开。
+        /// </summary>
+        private static List<KeyValuePair<string, List<string>>> GroupReEnginePaks(List<string> paks, string unitName)
+        {
+            var named = paks.Where(p => !ReEngineModLayout.IsPatchStylePakName(p)).ToList();
+            if (named.Count <= 1)
+                return [new(unitName, paks)];
+
+            var groups = named
+                .Select(p => new KeyValuePair<string, List<string>>(IOPath.GetFileNameWithoutExtension(p), [p]))
+                .ToList();
+            var patchStyle = paks.Except(named).ToList();
+            if (patchStyle.Count > 0)
+                groups.Add(new(unitName, patchStyle));
+            return groups;
         }
 
         /// <summary>非 MOD 载荷的包类型，规则见 <see cref="PackageKindDetector.ClassifyPayload"/>。</summary>

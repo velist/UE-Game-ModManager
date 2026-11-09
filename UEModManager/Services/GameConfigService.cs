@@ -680,6 +680,11 @@ namespace UEModManager.Services
             if (IsPhantomBladeZero(gameName))
                 return MatchPhantomBladeZero(validExes);
 
+            // RE9：游戏根下 re9.exe，旁边的 CrashReport.exe / InstallerMessage.exe 不是本体
+            if (gameName == "生化危机9")
+                return validExes.FirstOrDefault(e =>
+                    string.Equals(Path.GetFileName(e), "re9.exe", StringComparison.OrdinalIgnoreCase));
+
             return null;
         }
 

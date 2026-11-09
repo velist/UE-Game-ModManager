@@ -12,7 +12,8 @@ namespace UEModManager.Services.Import;
 /// <list type="bullet">
 /// <item>UE：<c>pakchunk0-Windows.pak</c> 一类本体容器及其 .ucas/.utoc/.sig，以及 <c>global.ucas/utoc</c>。
 /// MOD 惯例带 <c>_P</c> 后缀（<c>pakchunk99-Mods_P.pak</c>），带 _P 的不算。</item>
-/// <item>RE 引擎：<c>re_chunk_000.pak</c>。补丁式 MOD 的 <c>re_chunk_000.pak.patch_001.pak</c> 不算。</item>
+/// <item>RE 引擎：<c>re_chunk_000.pak</c>，以及新作（RE9、怪猎荒野）的 <c>re_chunk_000.pak.sub_000.pak</c>。
+/// 补丁式 MOD 的 <c>re_chunk_000.pak.patch_001.pak</c> 不算。</item>
 /// </list>
 /// </summary>
 public static class GameOriginalFileDetector
@@ -30,7 +31,7 @@ public static class GameOriginalFileDetector
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly Regex ReChunk = new(
-        @"^re_chunk_\d+\.pak$",
+        @"^re_chunk_\d+\.pak(?:\.sub_\d+\.pak)?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static bool LooksLikeGameOriginal(string filePath)

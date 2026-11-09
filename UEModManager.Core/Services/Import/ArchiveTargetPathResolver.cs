@@ -234,6 +234,10 @@ namespace UEModManager.Services.Import
             // 把它算作安装锚点，是为了识别"整个输入就是一个 MOD、只是自带 b1 层级"的形状。
             "b1",
             "saved", "config", "engine", "plugins", "mods", "mod",
+            // RE 引擎：natives/ 是松散资源根，reframework/ 是 REFramework 脚本/插件根，
+            // pak_mods/ 是 REFramework 的 pak 目录。压缩包直接以它们开头时，
+            // 若当成包装目录剥掉，natives/stm/... 会落成游戏根下的 stm/...，游戏读不到。
+            "natives", "reframework", "pak_mods",
         };
 
         /// <summary>该目录名是否为安装锚点（不可作为包装目录剥离）。</summary>

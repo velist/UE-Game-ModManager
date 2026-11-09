@@ -4,6 +4,8 @@ using System.IO;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using UEModManager.Health;
+using UEModManager.Models;
+using UEModManager.Services.Import;
 
 namespace UEModManager.Services
 {
@@ -54,6 +56,9 @@ namespace UEModManager.Services
                 CheckBackupsDirectoryWritable(),
             };
 
+            if (_gameConfig.CurrentEngineType == EngineType.REEngine)
+                checks.AddRange(CheckReEngineLoader());
+
             var report = new HealthReport { Checks = checks };
 
             _logger.LogInformation(
@@ -83,6 +88,55 @@ namespace UEModManager.Services
             if (!Directory.Exists(path))
                 return new("ModPath", HealthStatus.Warning, $"路径不存在（部署时会创建）: {path}");
             return new("ModPath", HealthStatus.Ok, "OK", path);
+        }
+
+        /// <summary>
+        /// RE 引擎的 MOD 全靠 REFramework 加载：pak 由它从 pak_mods/ 挂进游戏，
+        /// natives/ 松散文件由它的 LooseFileLoader 读取（默认关闭）。缺了它，MOD 部署得再对也不生效。
+        /// </summary>
+        private IEnumerable<HealthCheck> CheckReEngineLoader()
+        {
+            var gamePath = _gameConfig.CurrentGamePath;
+            if (string.IsNullOrWhiteSpace(gamePath) || !Directory.Exists(gamePath))
+                yield break;
+
+            var loader = Path.Combine(gamePath, ReEngineModLayout.REFrameworkLoaderFileName);
+            yield return File.Exists(loader)
+                ? new("REFramework", HealthStatus.Ok, "OK", loader)
+                : new("REFramework", HealthStatus.Warning,
+                    "未安装 REFramework：pak MOD 与 natives 松散文件 MOD 都要靠它加载",
+                    "从 github.com/praydog/REFramework-nightly 下载本游戏对应的压缩包，把 dinput8.dll 放到游戏根目录");
+
+            var modPath = _gameConfig.CurrentModPath;
+            var expectedModPath = Path.Combine(gamePath, ReEngineModLayout.PakModsDirectory);
+            if (!string.IsNullOrWhiteSpace(modPath)
+                && !string.Equals(Path.GetFullPath(modPath).TrimEnd('\\', '/'),
+                    Path.GetFullPath(expectedModPath), StringComparison.OrdinalIgnoreCase))
+            {
+                yield return new("ReEngineModPath", HealthStatus.Warning,
+                    "MOD 路径不是游戏根下的 pak_mods，pak MOD 不会被 REFramework 加载",
+                    $"请先禁用全部 MOD，再在游戏路径设置里把 MOD 路径改为 {expectedModPath}");
+            }
+
+            // REFramework 的配置文件按游戏命名（re9_fw_config.txt …），LooseFileLoader 默认是关的
+            string[] configs;
+            try { configs = Directory.GetFiles(gamePath, "*_fw_config.txt"); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { configs = []; }
+            foreach (var config in configs)
+            {
+                string text;
+                try { text = File.ReadAllText(config); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+
+                if (text.Contains("LooseFileLoader_Enabled=false", StringComparison.OrdinalIgnoreCase)
+                    && Directory.Exists(Path.Combine(gamePath, ReEngineModLayout.NativesDirectory)))
+                {
+                    yield return new("REFrameworkLooseFiles", HealthStatus.Warning,
+                        "REFramework 的松散文件加载（LooseFileLoader）没开，natives 里的 MOD 不会生效",
+                        "游戏里按 Insert 打开 REFramework 菜单，勾选 LooseFileLoader 的 Enable；或把 " +
+                        $"{Path.GetFileName(config)} 里的 LooseFileLoader_Enabled=false 改成 true");
+                }
+            }
         }
 
         private HealthCheck CheckBackupPath()

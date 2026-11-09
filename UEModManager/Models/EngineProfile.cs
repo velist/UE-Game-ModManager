@@ -114,16 +114,20 @@ namespace UEModManager.Models
                 GroupPriorityExtensions = new[] { ".dll", ".unity3d", ".assets" }
             },
 
+            // RE 引擎的布局规则见 Core 的 ReEngineModLayout：
+            // pak 进 REFramework 的 pak_mods/（MOD 目录），natives/ 松散文件与 .lua 脚本按原路径进游戏根。
+            // .tex/.mesh 不再列为"直接导入"：单个松散资源没有 natives/... 路径，装到哪里游戏都读不到；
+            // 它们的真实扩展名还带版本号（.tex.241106027），按 .tex 本来也匹配不上。
             [EngineType.REEngine] = new EngineProfile
             {
                 DisplayName = "RE Engine",
-                ModFileExtensions = new HashSet<string> { ".pak", ".tex", ".mesh", ".lua" },
+                ModFileExtensions = new HashSet<string> { ".pak" },
                 BinaryModExtensions = new HashSet<string> { ".pak" },
-                DirectImportExtensions = new HashSet<string> { ".pak", ".tex", ".mesh", ".lua" },
-                FileDialogFilter = "MOD文件|*.zip;*.rar;*.7z;*.pak;*.tex;*.mesh;*.lua|所有文件|*.*",
-                DefaultModPathPatterns = new[] { "natives", "Mods" },
+                DirectImportExtensions = new HashSet<string> { ".pak" },
+                FileDialogFilter = "MOD文件|*.zip;*.rar;*.7z;*.pak;*.lua|所有文件|*.*",
+                DefaultModPathPatterns = new[] { UEModManager.Services.Import.ReEngineModLayout.PakModsDirectory },
                 ConflictStrategy = ConflictStrategy.FilePath,
-                GroupPriorityExtensions = new[] { ".pak", ".tex", ".mesh" }
+                GroupPriorityExtensions = new[] { ".pak" }
             },
 
             [EngineType.Godot] = new EngineProfile
