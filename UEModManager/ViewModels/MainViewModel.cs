@@ -672,6 +672,58 @@ namespace UEModManager.ViewModels
             }
         }
 
+        /// <summary>
+        /// 安装（或更新）一个加载器压缩包（REFramework 等）：导入成插件包 → 加入当前方案 → 部署启用。
+        ///
+        /// 不看"自动部署"开关：玩家点的就是"一键安装"，装完不生效等于没装。
+        /// 更新时先停用旧包再启用新包（两个包都带 dinput8.dll，同时启用会互相冲突）；
+        /// 新包启用失败就把旧包恢复，旧包留在仓库里，新版有问题还能切回去。
+        /// </summary>
+        /// <param name="archivePath">已下载并校验过的压缩包。</param>
+        /// <param name="replacePackageKey">被替换的旧包；首次安装为 null。</param>
+        public async Task<OperationResult> InstallLoaderPackageAsync(string archivePath, string? replacePackageKey)
+        {
+            using var loading = BeginLoading(UiText.Get("安装中..."));
+            try
+            {
+                var results = await _packageImportService.ImportAsync([archivePath]);
+                var failure = results.FirstOrDefault(r => !r.Success);
+                var package = results.FirstOrDefault(r => r.Success && r.Package != null)?.Package;
+                if (package == null)
+                    return OperationResult.Fail(failure?.ErrorMessage ?? UiText.Get("压缩包中无可识别文件"));
+
+                await _profileService.AddPackagesToCurrentProfileAsync([package]);
+
+                var oldWasEnabled = replacePackageKey != null
+                    && _profileService.CurrentProfile?.Packages.Any(p =>
+                        p.PackageKey == replacePackageKey && p.IsEnabled) == true;
+                if (oldWasEnabled)
+                {
+                    var disabled = await DeployToggleAsync(replacePackageKey!, false);
+                    if (!disabled.Success)
+                    {
+                        await RefreshFromRepositoryAsync();
+                        return disabled;
+                    }
+                }
+
+                var enabled = await DeployToggleAsync(package.PackageKey, true);
+                if (!enabled.Success && oldWasEnabled)
+                {
+                    _logger.LogWarning("新版加载器 {New} 启用失败，恢复旧版 {Old}", package.PackageKey, replacePackageKey);
+                    await DeployToggleAsync(replacePackageKey!, true);
+                }
+
+                await RefreshFromRepositoryAsync();
+                return enabled;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "安装加载器失败: {Path}", archivePath);
+                return OperationResult.Fail(ex.Message);
+            }
+        }
+
         // ─── 部署操作（v2.0 Phase 3） ───
 
         /// <summary>

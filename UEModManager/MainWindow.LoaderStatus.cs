@@ -1,0 +1,212 @@
+using System;
+using System.Threading.Tasks;
+using System.Windows;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using UEModManager.Localization;
+using UEModManager.Services;
+using UEModManager.Services.Loaders;
+using UEModManager.Models;
+using UEModManager.ViewModels;
+using UEModManager.Views;
+
+namespace UEModManager
+{
+    /// <summary>
+    /// RE 引擎游戏的 REFramework 状态条：检测 → 一键安装 / 更新。
+    ///
+    /// 只在当前游戏是 RE 引擎时出现。三种需要玩家处理的状态用状态条（没装、装了别的 dinput8.dll、
+    /// 管理器装的版本有更新），已就绪时只在标题旁留一个小标记，不占列表空间。
+    /// </summary>
+    public partial class MainWindow
+    {
+        private enum LoaderAction { None, Install, Update }
+
+        private LoaderAction _loaderAction;
+        private bool _loaderBusy;
+
+        /// <summary>玩家点了「稍后」的游戏：本次运行内不再弹状态条（小标记照常）。</summary>
+        private string? _loaderDismissedForGame;
+
+        /// <summary>本次运行查到的最新版（每次运行只查一次，查不到就不提示更新）。</summary>
+        private REFrameworkRelease? _latestLoaderRelease;
+        private Task<REFrameworkRelease?>? _latestLoaderLookup;
+
+        private REFrameworkService? LoaderService
+            => ((App)Application.Current).ServiceProvider?.GetService<REFrameworkService>();
+
+        private void RefreshLoaderStatus()
+        {
+            if (_loaderBusy) return;
+
+            var service = LoaderService;
+            var detection = service?.Detect();
+            if (service == null || detection == null)
+            {
+                HideLoaderUi();
+                return;
+            }
+
+            var managed = service.FindManagedPackage();
+            var gameName = _gameConfig.CurrentGameName;
+            var dismissed = string.Equals(_loaderDismissedForGame, gameName, StringComparison.Ordinal);
+
+            switch (detection.State)
+            {
+                case REFrameworkInstallState.NotInstalled:
+                    LoaderReadyChip.Visibility = Visibility.Collapsed;
+                    ShowLoaderBar(LoaderAction.Install, dismissed,
+                        UiText.Get("生化危机的 MOD 需要 REFramework 才能生效"),
+                        UiText.Get("没有检测到 REFramework。点「一键安装」自动从 GitHub 官方下载并装好，之后可以像普通 MOD 一样禁用或卸载。"),
+                        UiText.Get("一键安装"));
+                    break;
+
+                case REFrameworkInstallState.UnknownLoader:
+                    LoaderReadyChip.Visibility = Visibility.Collapsed;
+                    ShowLoaderBar(LoaderAction.Install, dismissed,
+                        UiText.Get("游戏目录里有一个 dinput8.dll，但看起来不是 REFramework"),
+                        UiText.Get("生化危机的 MOD 要靠 REFramework 加载。安装后会替换这个文件，禁用 REFramework 时自动还原。"),
+                        UiText.Get("安装 REFramework"));
+                    break;
+
+                default:
+                    LoaderReadyChip.Visibility = Visibility.Visible;
+                    LoaderReadyChip.ToolTip = managed == null
+                        ? UiText.Get("检测到已安装的 REFramework（不是通过管理器安装的，管理器不会改动它）")
+                        : UiText.Interpolate($"REFramework 由管理器安装：{managed.DisplayName}");
+
+                    // 只更新管理器自己装的那一份；Fluffy / 手动装的不接管
+                    if (managed != null && REFrameworkLoader.IsUpdateAvailable(detection.Revision, _latestLoaderRelease))
+                    {
+                        ShowLoaderBar(LoaderAction.Update, dismissed,
+                            UiText.Interpolate($"REFramework 有新版本 {_latestLoaderRelease!.DisplayVersion}"),
+                            UiText.Get("游戏更新后旧版 REFramework 常导致闪退或 MOD 失效。更新后旧版仍保留在列表里，新版有问题可以切回去。"),
+                            UiText.Get("更新"));
+                    }
+                    else
+                    {
+                        HideLoaderBar();
+                    }
+
+                    if (managed != null && _latestLoaderRelease == null) _ = LookUpLatestLoaderAsync(service);
+                    break;
+            }
+        }
+
+        private void ShowLoaderBar(LoaderAction action, bool dismissed, string title, string notes, string buttonText)
+        {
+            _loaderAction = action;
+            LoaderStatusTitle.Text = title;
+            LoaderStatusNotes.Text = notes;
+            LoaderInstallButton.Content = buttonText;
+            LoaderStatusBar.BorderBrush = (System.Windows.Media.Brush)FindResource(
+                action == LoaderAction.Update ? "StatusGreenBrush" : "ConfigAmberBrush");
+            LoaderStatusBar.Visibility = dismissed ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private void HideLoaderBar()
+        {
+            _loaderAction = LoaderAction.None;
+            LoaderStatusBar.Visibility = Visibility.Collapsed;
+        }
+
+        private void HideLoaderUi()
+        {
+            HideLoaderBar();
+            LoaderReadyChip.Visibility = Visibility.Collapsed;
+        }
+
+        private async Task LookUpLatestLoaderAsync(REFrameworkService service)
+        {
+            _latestLoaderLookup ??= service.GetLatestReleaseAsync();
+            var release = await _latestLoaderLookup;
+            if (release == null)
+            {
+                _latestLoaderLookup = null; // 下次刷新时再试
+                return;
+            }
+
+            _latestLoaderRelease = release;
+            RefreshLoaderStatus();
+        }
+
+        private void LoaderLater_Click(object sender, RoutedEventArgs e)
+        {
+            _loaderDismissedForGame = _gameConfig.CurrentGameName;
+            LoaderStatusBar.Visibility = Visibility.Collapsed;
+        }
+
+        private async void LoaderInstall_Click(object sender, RoutedEventArgs e)
+        {
+            var service = LoaderService;
+            if (service == null || _loaderBusy || _loaderAction == LoaderAction.None) return;
+
+            _loaderBusy = true;
+            LoaderInstallButton.IsEnabled = false;
+            LoaderLaterButton.IsEnabled = false;
+            try
+            {
+                LoaderStatusNotes.Text = UiText.Get("正在查询 GitHub 上的最新版本...");
+                var release = _latestLoaderRelease ?? await service.GetLatestReleaseAsync();
+                if (release == null)
+                {
+                    CyberMessageBox.Show(this,
+                        UiText.Get("连不上 GitHub，查不到 REFramework 的最新版本。请检查网络后再试，或手动从 github.com/praydog/REFramework-nightly 下载 REFramework.zip 拖进管理器导入。"),
+                        UiText.Get("安装 REFramework"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                _latestLoaderRelease = release;
+
+                // 下载前说清楚下的是什么、从哪来、多大
+                var sizeText = Core.Utils.FileSizeFormatter.Format(release.Size);
+                var confirm = CyberMessageBox.Show(this,
+                    UiText.Interpolate($"将下载并安装 REFramework {release.DisplayVersion}：\n\n文件：REFramework.zip（{sizeText}）\n来源：GitHub 官方发布 praydog/REFramework-nightly\n\n下载后会校验文件完整性，再作为插件装进游戏目录，并打开松散文件加载（LooseFileLoader）。"),
+                    UiText.Get("安装 REFramework"), MessageBoxButton.YesNo, MessageBoxImage.Question,
+                    yesText: UiText.Get("下载并安装"), noText: UiText.Get("取消"));
+                if (confirm != MessageBoxResult.Yes) return;
+
+                var progress = new Progress<double>(p =>
+                    LoaderStatusNotes.Text = UiText.Interpolate($"正在下载 REFramework... {p:P0}"));
+                string archive;
+                try
+                {
+                    archive = await service.DownloadAsync(release, progress);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    _logger?.LogWarning(ex, "下载 REFramework 失败");
+                    CyberMessageBox.Show(this, ex.Message, UiText.Get("安装 REFramework"),
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                LoaderStatusNotes.Text = UiText.Get("正在安装...");
+                var replaced = _loaderAction == LoaderAction.Update ? service.FindManagedPackage()?.PackageKey : null;
+                var result = await _vm.InstallLoaderPackageAsync(archive, replaced);
+                if (!result.Success)
+                {
+                    ShowOperationFailure(result, UiText.Get("安装 REFramework 失败"));
+                    return;
+                }
+
+                var looseEnabled = service.EnableLooseFileLoader();
+                UpdateNavCounts();
+                ShowToast(looseEnabled
+                    ? UiText.Interpolate($"REFramework {release.DisplayVersion} 已安装，并已打开松散文件加载")
+                    : UiText.Interpolate($"REFramework {release.DisplayVersion} 已安装"));
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "安装 REFramework 失败");
+                ShowOperationFailure(OperationResult.Fail(ex.Message), UiText.Get("安装 REFramework 失败"));
+            }
+            finally
+            {
+                _loaderBusy = false;
+                LoaderInstallButton.IsEnabled = true;
+                LoaderLaterButton.IsEnabled = true;
+                UpdateModCountText(); // 内部会刷新加载器状态
+            }
+        }
+    }
+}

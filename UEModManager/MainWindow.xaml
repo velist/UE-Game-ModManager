@@ -685,6 +685,17 @@
                                        Foreground="{StaticResource Text100Brush}" FontSize="24" FontWeight="Bold"
                                        VerticalAlignment="Center" />
 
+                            <!-- RE 引擎：REFramework 已就绪时的小标记（没装 / 有新版时改由下方状态条提示） -->
+                            <Border x:Name="LoaderReadyChip" Visibility="Collapsed" Margin="16,0,0,0" VerticalAlignment="Center"
+                                    CornerRadius="10" Padding="10,4" Background="#80181818"
+                                    BorderBrush="{StaticResource CyberBorderBrush}" BorderThickness="1">
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse Width="7" Height="7" Fill="{StaticResource StatusGreenBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBlock x:Name="LoaderReadyText" Text="{loc:Text 'REFramework 已就绪'}" FontSize="12"
+                                               Foreground="{StaticResource Text400Brush}" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Border>
+
                             <!-- 类型切换：只装了 pak 的仓库里整排隐藏（ModList.ShowKindFilter） -->
                             <StackPanel Orientation="Horizontal" Margin="24,0,0,0" VerticalAlignment="Center"
                                         Visibility="{Binding ModList.ShowKindFilter, Converter={StaticResource BoolToVisibilityConverter}}">
@@ -798,6 +809,31 @@
                                     </ContextMenu>
                                 </Border.ContextMenu>
                             </Border>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- RE 引擎加载器状态条：只在生化危机等 RE 引擎游戏出现。
+                     没装 REFramework 时 MOD 部署得再对也不生效，所以放在列表正上方、一键解决；
+                     样式与「新版本提示条」一致。 -->
+                <Border x:Name="LoaderStatusBar" DockPanel.Dock="Top" Visibility="Collapsed"
+                        Margin="32,4,32,4" Padding="16,10" CornerRadius="12"
+                        Background="#F20F0F11" BorderBrush="{StaticResource ConfigAmberBrush}" BorderThickness="1">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="LoaderStatusTitle" Foreground="{StaticResource Text100Brush}" FontSize="14" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="LoaderStatusNotes" Foreground="{StaticResource Text400Brush}" FontSize="12"
+                                       TextWrapping="Wrap" Margin="0,3,0,0"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="LoaderLaterButton" Content="{loc:Text '稍后'}" Style="{StaticResource CyberSecondaryButton}"
+                                    Margin="0,0,8,0" Padding="14,6" Click="LoaderLater_Click"/>
+                            <Button x:Name="LoaderInstallButton" Content="{loc:Text '一键安装'}" Style="{StaticResource CyberPrimaryButton}"
+                                    Padding="18,6" Click="LoaderInstall_Click"/>
                         </StackPanel>
                     </Grid>
                 </Border>

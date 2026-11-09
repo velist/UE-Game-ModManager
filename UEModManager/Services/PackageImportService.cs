@@ -837,9 +837,13 @@ namespace UEModManager.Services
             // "这一层是包装还是安装位置"用的是同一套词汇。
             var wrapped = topLevelDirectories.Count == 1
                 && !ArchiveTargetPathResolver.IsInstallAnchor(topLevelDirectories[0]);
+            // REFramework 的 reframework_revision.txt 是版本标记，不是说明：
+            // 丢掉它就再也判断不出装的是哪一版、要不要更新。
             var attachments = unitFiles
                 .Where(f => SharedComponentClassifier.IsAttachment(
                     Path.GetRelativePath(rootDirectory, f), wrapped))
+                .Where(f => !(IsReEngine && string.Equals(Path.GetFileName(f),
+                    Loaders.REFrameworkLoader.RevisionFileName, StringComparison.OrdinalIgnoreCase)))
                 .ToList();
             if (attachments.Count > 0)
             {
