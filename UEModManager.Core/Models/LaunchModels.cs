@@ -101,6 +101,17 @@ namespace UEModManager.Models
 
         /// <summary>是否跳过冲突检查。</summary>
         public bool SkipConflictCheck { get; set; }
+
+        /// <summary>该游戏的部署方式（来自引擎配置）。</summary>
+        public DeploymentMode DeploymentMode { get; init; } = DeploymentMode.Copy;
+
+        /// <summary>
+        /// 本次改用复制部署：虚拟加载失败（例如被杀毒软件拦截）后，玩家选择"用复制方式启动"时置位。
+        /// </summary>
+        public bool ForceCopyDeployment { get; set; }
+
+        /// <summary>本次是否实际走虚拟加载。</summary>
+        public bool UsesVirtualDeployment => DeploymentMode == DeploymentMode.Vfs && !ForceCopyDeployment;
     }
 
     /// <summary>
@@ -137,5 +148,14 @@ namespace UEModManager.Models
 
         /// <summary>进程 ID（启动成功时）。</summary>
         public int? ProcessId { get; set; }
+
+        /// <summary>本次是否走虚拟加载。</summary>
+        public bool UsedVirtualDeployment { get; set; }
+
+        /// <summary>虚拟加载失败后，改用复制部署有望成功——界面据此提供"用复制方式启动"。</summary>
+        public bool CanFallbackToCopy { get; set; }
+
+        /// <summary>虚拟加载失败多半是杀毒软件拦截——界面据此给出加白名单的说明。</summary>
+        public bool SuspectedAntivirus { get; set; }
     }
 }

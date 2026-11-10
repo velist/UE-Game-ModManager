@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UEModManager.Services.Conflict;
+using UEModManager.Services.Import;
 
 namespace UEModManager.Models
 {
@@ -53,6 +54,41 @@ namespace UEModManager.Models
 
         /// <summary>冲突检测策略。</summary>
         public ConflictStrategy ConflictStrategy { get; init; } = ConflictStrategy.FilePath;
+
+        /// <summary>
+        /// 部署方式。默认复制；<see cref="DeploymentMode.Vfs"/> 由 AiVfsLauncher 在游戏进程里虚拟出 MOD 文件，
+        /// 游戏目录不动，必须从本程序启动游戏才有 MOD。
+        /// </summary>
+        public DeploymentMode DeploymentMode { get; init; } = DeploymentMode.Copy;
+
+        /// <summary>
+        /// 虚拟加载下仍须真实复制进游戏目录的文件（相对游戏根的通配符，见 PathGlob）：
+        /// 钩子生效前就会被加载的文件，如代理 DLL、脚本扩展加载器本体。
+        /// </summary>
+        public IReadOnlyList<string> VfsRealFilePatterns { get; init; } = [];
+
+        /// <summary>
+        /// 虚拟加载下收集游戏新建文件的目录（相对游戏根，空串为游戏根），对应 MO2 的 Overwrite。
+        /// </summary>
+        public IReadOnlyList<string> VfsCaptureDirectories { get; init; } = [];
+
+        /// <summary>
+        /// 按游戏根布局导入（见 <see cref="RootLayoutImportPlanner"/>）。非 null 时，导入的每个文件都记相对游戏根的路径，
+        /// 部署时不套包目录，导入时不再询问安装目录。
+        /// </summary>
+        public RootLayoutRules? RootLayout { get; init; }
+
+        /// <summary>
+        /// 游戏主程序相对游戏根的位置（如 2077 的 <c>bin/x64/Cyberpunk2077.exe</c>）。
+        /// 给出时"游戏路径"记的是游戏根而不是 exe 所在目录。
+        /// </summary>
+        public string? GameRootExecutable { get; init; }
+
+        /// <summary>存在时优先启动的程序（相对游戏根），如 SKSE 的加载器。</summary>
+        public IReadOnlyList<string> PreferredLaunchExecutables { get; init; } = [];
+
+        /// <summary>需要按启用的插件生成 plugins.txt（上古卷轴5 特别版）。</summary>
+        public bool ManagesSkyrimPlugins { get; init; }
 
         /// <summary>
         /// 共享组件规则：多个 MOD 各带一份、而实际上带一份就够的运行时文件。
@@ -165,6 +201,44 @@ namespace UEModManager.Models
                 GroupPriorityExtensions = new[] { ".mpq", ".json", ".stl" }
             },
 
+            [EngineType.REDengine] = new EngineProfile
+            {
+                DisplayName = "REDengine",
+                ModFileExtensions = new HashSet<string> { ".archive", ".xl", ".reds", ".lua", ".yaml", ".yml", ".dll" },
+                BinaryModExtensions = new HashSet<string> { ".archive" },
+                DirectImportExtensions = new HashSet<string> { ".archive", ".xl", ".reds", ".yaml", ".yml" },
+                FileDialogFilter = "MOD文件|*.zip;*.rar;*.7z;*.archive;*.xl;*.reds;*.yaml|所有文件|*.*",
+                DefaultModPathPatterns = new[] { "archive/pc/mod" },
+                ConflictStrategy = ConflictStrategy.FilePath,
+                GroupPriorityExtensions = new[] { ".archive" },
+                RootLayout = GameRootLayouts.Cyberpunk2077,
+                GameRootExecutable = "bin/x64/Cyberpunk2077.exe",
+                DeploymentMode = DeploymentMode.Vfs,
+                // CET、RED4ext 与各种代理 DLL 在钩子生效前加载，MO2 同样要求把它们真实放进游戏目录。
+                VfsRealFilePatterns = ["bin/**", "engine/**", "red4ext/**"],
+                VfsCaptureDirectories = [""],
+            },
+
+            [EngineType.CreationEngine] = new EngineProfile
+            {
+                DisplayName = "Creation Engine",
+                ModFileExtensions = new HashSet<string> { ".esp", ".esm", ".esl", ".bsa", ".dds", ".nif", ".pex" },
+                BinaryModExtensions = new HashSet<string> { ".esp", ".esm", ".esl", ".bsa" },
+                DirectImportExtensions = new HashSet<string> { ".esp", ".esm", ".esl", ".bsa" },
+                FileDialogFilter = "MOD文件|*.zip;*.rar;*.7z;*.esp;*.esm;*.esl;*.bsa|所有文件|*.*",
+                DefaultModPathPatterns = new[] { "Data" },
+                ConflictStrategy = ConflictStrategy.FilePath,
+                GroupPriorityExtensions = new[] { ".esp", ".esm", ".esl" },
+                RootLayout = GameRootLayouts.SkyrimSpecialEdition,
+                GameRootExecutable = "SkyrimSE.exe",
+                PreferredLaunchExecutables = ["skse64_loader.exe"],
+                ManagesSkyrimPlugins = true,
+                DeploymentMode = DeploymentMode.Vfs,
+                // 游戏根下的文件（SKSE 加载器与运行库、ENB/ReShade 的代理 DLL 与配置）都在钩子生效前加载。
+                VfsRealFilePatterns = ["*", "enbseries/**", "reshade-shaders/**"],
+                VfsCaptureDirectories = ["Data"],
+            },
+
             [EngineType.Unknown] = new EngineProfile
             {
                 DisplayName = "通用",
@@ -200,6 +274,8 @@ namespace UEModManager.Models
                 "godot" => EngineType.Godot,
                 "decima" => EngineType.Decima,
                 "diablo4engine" or "diablo4" or "d4engine" or "d4" or "暗黑4引擎" or "暗黑 4 引擎" => EngineType.Diablo4Engine,
+                "redengine" => EngineType.REDengine,
+                "creationengine" or "creation engine" => EngineType.CreationEngine,
                 _ => EngineType.Unknown
             };
         }

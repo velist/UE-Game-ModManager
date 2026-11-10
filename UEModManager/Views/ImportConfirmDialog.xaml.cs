@@ -121,7 +121,8 @@ namespace UEModManager.Views
 
         private void UpdateTargetPathPanel()
         {
-            var hasNonMod = _fileEntries.Any(f => f.Kind != PackageKind.Mod && f.ShouldImport);
+            var hasNonMod = !_importService.UsesGameRootLayout
+                && _fileEntries.Any(f => f.Kind != PackageKind.Mod && f.ShouldImport);
             TargetPathPanel.Visibility = hasNonMod ? Visibility.Visible : Visibility.Collapsed;
             if (!hasNonMod || !string.IsNullOrWhiteSpace(TargetPathTextBox.Text))
                 return;
@@ -276,7 +277,8 @@ namespace UEModManager.Views
             if (toImport.Length == 0) return;
 
             var targetRootPath = NormalizeTargetPath(TargetPathTextBox.Text);
-            if (selectedEntries.Any(f => f.Kind != PackageKind.Mod) && string.IsNullOrWhiteSpace(targetRootPath))
+            if (!_importService.UsesGameRootLayout
+                && selectedEntries.Any(f => f.Kind != PackageKind.Mod) && string.IsNullOrWhiteSpace(targetRootPath))
             {
                 CyberMessageBox.Show(this, UiText.Get("插件/配置文件需要指定安装目录。"), UiText.Get("缺少目标目录"), MessageBoxButton.OK, MessageBoxImage.Warning);
                 TargetPathTextBox.Focus();

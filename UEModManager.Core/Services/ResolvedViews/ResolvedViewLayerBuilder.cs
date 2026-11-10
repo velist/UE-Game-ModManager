@@ -42,7 +42,8 @@ namespace UEModManager.Services.ResolvedViews
                     // 累加会把它算成 N 个所有者，让冲突面板报出"3 个冲突"而实际去重后为 0。
                     if (!packageSeen.Add(artifact.RelativeTargetPath + "\n" + artifact.FileHash)) continue;
 
-                    var root = package.Kind == PackageKind.Mod ? modPath : gamePath;
+                    var root = package.Kind == PackageKind.Mod && !DeploymentTargetPathBuilder.IsGameRootRelative(package)
+                        ? modPath : gamePath;
                     if (string.IsNullOrWhiteSpace(root))
                         throw new InvalidOperationException($"包 {package.PackageKey} 的游戏目标目录未配置");
                     var target = Path.GetFullPath(DeploymentTargetPathBuilder.ComputeTargetPath(artifact, package, profileEntry, modPath, gamePath));

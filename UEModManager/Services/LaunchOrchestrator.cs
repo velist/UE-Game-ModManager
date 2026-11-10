@@ -11,6 +11,7 @@ using UEModManager.Models;
 using UEModManager.Services.Conflict;
 using UEModManager.Services.Launch;
 using UEModManager.Services.Persistence;
+using UEModManager.Services.Vfs;
 
 namespace UEModManager.Services
 {
@@ -28,7 +29,12 @@ namespace UEModManager.Services
         private readonly DeploymentPlanner _deployPlanner;
         private readonly DeploymentService _deployService;
         private readonly ConflictModuleService _conflictModule;
+        private readonly VfsLaunchService? _vfsLaunch;
+        private readonly SkyrimPluginsService? _skyrimPlugins;
         private readonly string _sessionLogDir;
+        private readonly string _vfsWorkRoot;
+        private readonly string _vfsCaptureRoot;
+        private readonly string _vfsLogFile;
 
         /// <summary>启动步骤进度变化事件。</summary>
         public event Action<LaunchStep>? StepChanged;
@@ -46,9 +52,11 @@ namespace UEModManager.Services
             ResolvedViewBuilder viewBuilder,
             DeploymentPlanner deployPlanner,
             DeploymentService deployService,
-            ConflictModuleService conflictModule)
+            ConflictModuleService conflictModule,
+            VfsLaunchService vfsLaunch,
+            SkyrimPluginsService skyrimPlugins)
             : this(logger, gameConfig, profileService, viewBuilder, deployPlanner,
-                deployService, conflictModule, AppPaths.LaunchSessionsDirectory)
+                deployService, conflictModule, AppPaths.LaunchSessionsDirectory, vfsLaunch, skyrimPlugins)
         {
         }
 
@@ -61,7 +69,10 @@ namespace UEModManager.Services
             DeploymentPlanner deployPlanner,
             DeploymentService deployService,
             ConflictModuleService conflictModule,
-            string sessionLogDirectory)
+            string sessionLogDirectory,
+            VfsLaunchService? vfsLaunch = null,
+            SkyrimPluginsService? skyrimPlugins = null,
+            string? vfsStorageRoot = null)
         {
             _logger = logger;
             _gameConfig = gameConfig;
@@ -70,8 +81,15 @@ namespace UEModManager.Services
             _deployPlanner = deployPlanner;
             _deployService = deployService;
             _conflictModule = conflictModule;
+            _vfsLaunch = vfsLaunch;
+            _skyrimPlugins = skyrimPlugins;
 
             _sessionLogDir = sessionLogDirectory;
+            // 清单与报告放在启动记录旁边，测试注入的目录同样隔离它们。
+            _vfsWorkRoot = Path.Combine(sessionLogDirectory, "vfs");
+            // 新增文件区与启动器日志默认在用户数据目录；测试传入独立目录，不碰开发者真实的 %LOCALAPPDATA%。
+            _vfsCaptureRoot = vfsStorageRoot ?? AppPaths.OverwritesRoot;
+            _vfsLogFile = Path.Combine(vfsStorageRoot ?? AppPaths.LogsDirectory, "vfs-launcher.log");
             AppPaths.TryEnsureDirectory(_sessionLogDir);
         }
 
@@ -90,7 +108,8 @@ namespace UEModManager.Services
                 ProfileName = profile?.Name ?? "默认",
                 GameRootPath = config.GamePath ?? "",
                 ExecutablePath = FindExecutable(config),
-                WorkingDirectory = config.GamePath ?? ""
+                WorkingDirectory = config.GamePath ?? "",
+                DeploymentMode = _gameConfig.CurrentEngineProfile.DeploymentMode
             };
         }
 
@@ -183,7 +202,18 @@ namespace UEModManager.Services
 
         private sealed class LaunchPreparation
         {
+            /// <summary>要真实复制部署的视图。虚拟加载时只含必须真实存在的文件。</summary>
             public ResolvedView? View { get; set; }
+
+            /// <summary>虚拟加载的映射清单；复制部署时为 null。</summary>
+            public VfsPlanDocument? VfsPlan { get; set; }
+
+            /// <summary>上古卷轴5 的插件顺序（要写进 plugins.txt）；其他游戏为 null。</summary>
+            public IReadOnlyList<string>? SkyrimPluginOrder { get; set; }
+
+            /// <summary>实际启动的程序（如装了 SKSE 时的 skse64_loader.exe）与工作目录。</summary>
+            public string? LaunchExecutable { get; set; }
+            public string? LaunchWorkingDirectory { get; set; }
         }
 
         private async Task<bool> ExecuteStepAsync(LaunchStep step, LaunchContext context, LaunchSession session, LaunchPreparation preparation)
@@ -195,7 +225,9 @@ namespace UEModManager.Services
                 LaunchStepType.BuildResolvedView => await BuildView(step, context, session, preparation),
                 LaunchStepType.Deploy => await DeployIfNeeded(step, preparation),
                 LaunchStepType.ConflictCheck => await CheckConflicts(step, context),
-                LaunchStepType.LaunchProcess => LaunchProcess(step, context, session),
+                LaunchStepType.LaunchProcess => context.UsesVirtualDeployment
+                    ? await LaunchVirtualAsync(step, session, preparation)
+                    : LaunchProcess(step, context, session, preparation),
                 _ => true
             };
         }
@@ -228,6 +260,33 @@ namespace UEModManager.Services
             preparation.View = view;
             context.ResolvedViewHash = view.ViewHash;
             session.ViewHash = view.ViewHash;
+            session.UsedVirtualDeployment = context.UsesVirtualDeployment;
+
+            var engine = _gameConfig.CurrentEngineProfile;
+            if (engine.ManagesSkyrimPlugins && _skyrimPlugins != null)
+            {
+                // 插件缺前置是老滚启动即闪退的头号原因，在启动前拦下并说清是哪一个。
+                var loadOrder = _skyrimPlugins.Resolve(view);
+                var blocking = SkyrimPluginsService.DescribeBlockingProblems(loadOrder);
+                if (blocking != null)
+                {
+                    step.Message = blocking;
+                    return false;
+                }
+                preparation.SkyrimPluginOrder = loadOrder.Order;
+            }
+            ResolveLaunchTarget(context, engine, view, preparation);
+
+            if (context.UsesVirtualDeployment)
+            {
+                // 同一份最终视图拆两半：钩子前就要加载的文件照旧走复制部署（事务、回滚、崩溃恢复不变），
+                // 其余交给启动器虚拟出来。上次复制进游戏目录、这次改为虚拟的文件，会被部署步骤按托管清单移除。
+                var split = VfsPlanBuilder.Build(CreateVfsRequest(view, context, preparation));
+                preparation.View = split.RealFileView;
+                preparation.VfsPlan = split.Plan;
+                _logger.LogInformation("VFS split: {Virtual} virtual, {Real} real files",
+                    split.VirtualEntries.Count, split.RealFileView.Entries.Count);
+            }
 
                 var eval = LaunchStepEvaluator.EvaluateBuildView(view.TotalEntries);
             step.Message = eval.Message;
@@ -286,14 +345,100 @@ namespace UEModManager.Services
             return eval.Passed;
         }
 
-        private bool LaunchProcess(LaunchStep step, LaunchContext context, LaunchSession session)
+        /// <summary>
+        /// 决定实际启动的程序：引擎声明了优先启动的加载器（SKSE）且它在游戏目录里、或这次会被部署进去时用它。
+        /// 游戏根布局的游戏以主程序所在目录为工作目录（2077 是 bin 下的 x64），其余沿用原设置。
+        /// </summary>
+        private static void ResolveLaunchTarget(LaunchContext context, EngineProfile engine, ResolvedView view,
+            LaunchPreparation preparation)
+        {
+            var executable = context.ExecutablePath;
+            foreach (var relative in engine.PreferredLaunchExecutables)
+            {
+                if (string.IsNullOrEmpty(context.GameRootPath)) break;
+                var candidate = Path.GetFullPath(Path.Combine(context.GameRootPath, relative));
+                if (File.Exists(candidate) || view.Entries.Any(e =>
+                        string.Equals(Path.GetFullPath(e.TargetAbsolutePath), candidate, StringComparison.OrdinalIgnoreCase)))
+                {
+                    executable = candidate;
+                    break;
+                }
+            }
+            preparation.LaunchExecutable = executable;
+            preparation.LaunchWorkingDirectory = engine.GameRootExecutable != null
+                ? Path.GetDirectoryName(executable) ?? context.WorkingDirectory
+                : context.WorkingDirectory;
+        }
+
+        private VfsPlanRequest CreateVfsRequest(ResolvedView view, LaunchContext context, LaunchPreparation preparation)
+        {
+            var engine = _gameConfig.CurrentEngineProfile;
+            var instanceName = VfsPlanBuilder.MakeInstanceName(context.GameName, context.ProfileId);
+            // 按游戏收集，所有方案共用一个新增文件区（与 MO2 的 Overwrite 一致）。
+            var captureBase = Path.Combine(_vfsCaptureRoot,
+                Security.PathSanitizer.SanitizeSegment(context.GameName), "vfs");
+            var captures = engine.VfsCaptureDirectories
+                .Select(rel => new VfsCaptureRoot(rel,
+                    Path.Combine(captureBase, string.IsNullOrEmpty(rel) ? "_root" : rel)))
+                .ToList();
+            foreach (var capture in captures)
+                Directory.CreateDirectory(capture.StorageDirectory);
+
+            var extra = new List<VfsMapping>();
+            if (preparation.SkyrimPluginOrder != null && _skyrimPlugins != null)
+            {
+                // 方案自己的 plugins.txt 副本映射到游戏读取的位置：切方案即切插件列表，玩家原文件不动。
+                var profileCopy = Path.Combine(_vfsWorkRoot, instanceName, "plugins.txt");
+                _skyrimPlugins.WriteProfileCopy(profileCopy, preparation.SkyrimPluginOrder);
+                extra.Add(new VfsMapping(VfsMappingType.File, profileCopy, _skyrimPlugins.GamePluginsTxtPath));
+            }
+
+            return new VfsPlanRequest
+            {
+                View = view,
+                InstanceName = instanceName,
+                Launch = new VfsLaunchSpec(preparation.LaunchExecutable ?? context.ExecutablePath,
+                    context.LaunchArguments, preparation.LaunchWorkingDirectory ?? context.WorkingDirectory),
+                RealFilePatterns = engine.VfsRealFilePatterns,
+                ExtraMappings = extra,
+                CaptureRoots = captures,
+                LogFile = _vfsLogFile,
+            };
+        }
+
+        private async Task<bool> LaunchVirtualAsync(LaunchStep step, LaunchSession session, LaunchPreparation preparation)
+        {
+            if (_vfsLaunch == null)
+                throw new InvalidOperationException("未注册虚拟加载服务");
+            var plan = preparation.VfsPlan ?? throw new InvalidOperationException("尚未生成虚拟加载清单");
+
+            var handle = await _vfsLaunch.StartAsync(plan, Path.Combine(_vfsWorkRoot, plan.InstanceName));
+            session.CanFallbackToCopy = handle.Verdict.CanFallbackToCopy;
+            session.SuspectedAntivirus = handle.Verdict.SuspectedAntivirus;
+
+            if (!handle.Verdict.GameStarted)
+            {
+                step.Message = handle.Verdict.PlayerMessage;
+                return false;
+            }
+
+            session.ProcessId = handle.Report?.RootProcessId;
+            step.Message = session.ProcessId is { } pid ? $"PID {pid}" : "已启动";
+            _logger.LogInformation("Game launched via VFS: PID {Pid}, {Path}", session.ProcessId, session.ExecutablePath);
+            return true;
+        }
+
+        private bool LaunchProcess(LaunchStep step, LaunchContext context, LaunchSession session, LaunchPreparation preparation)
         {
             try
             {
+                if (preparation.SkyrimPluginOrder != null && _skyrimPlugins != null)
+                    _skyrimPlugins.WriteGameFile(preparation.SkyrimPluginOrder);
+
                 var psi = new ProcessStartInfo
                 {
-                    FileName = context.ExecutablePath,
-                    WorkingDirectory = context.WorkingDirectory,
+                    FileName = preparation.LaunchExecutable ?? context.ExecutablePath,
+                    WorkingDirectory = preparation.LaunchWorkingDirectory ?? context.WorkingDirectory,
                     UseShellExecute = true
                 };
 

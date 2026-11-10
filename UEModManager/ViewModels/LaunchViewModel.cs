@@ -223,7 +223,8 @@ namespace UEModManager.ViewModels
             };
         }
 
-        public async Task<LaunchSession?> LaunchGameAsync()
+        /// <param name="forceCopyDeployment">虚拟加载失败后，玩家选择这次改用复制方式启动。</param>
+        public async Task<LaunchSession?> LaunchGameAsync(bool forceCopyDeployment = false)
         {
             if (IsLaunching || !CanLaunch) return null;
 
@@ -236,7 +237,9 @@ namespace UEModManager.ViewModels
                 // 订阅步骤事件
                 _launcher.StepChanged += OnStepChanged;
 
-                var session = await _launcher.LaunchAsync();
+                var context = _launcher.BuildContext();
+                context.ForceCopyDeployment = forceCopyDeployment;
+                var session = await _launcher.LaunchAsync(context);
 
                 if (session.Success)
                 {
