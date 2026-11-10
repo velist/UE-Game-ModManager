@@ -271,11 +271,30 @@ namespace UEModManager.Services
                 if (blocking != null)
                 {
                     step.Message = blocking;
+                    session.Blocker = LaunchBlocker.SkyrimPlugins;
                     return false;
                 }
                 preparation.SkyrimPluginOrder = loadOrder.Order;
             }
             ResolveLaunchTarget(context, engine, view, preparation);
+
+            if (engine.ManagesSkyrimPlugins && _skyrimPlugins != null && UsesSkseLoader(preparation))
+            {
+                // SKSE 只支持一个游戏版本。Steam 更新游戏后加载器会直接报错退出，依赖 SKSE 的 MOD 全部失效；
+                // 在这里拦下，让玩家选"去下载新版 SKSE"或"先不用 SKSE 玩"。
+                var root = Path.GetFullPath(context.GameRootPath);
+                var skse = _skyrimPlugins.EvaluateSkse(context.GameRootPath, view.Entries
+                    .Where(e => string.Equals(Path.GetDirectoryName(Path.GetFullPath(e.TargetAbsolutePath)), root,
+                        StringComparison.OrdinalIgnoreCase))
+                    .Select(e => e.TargetAbsolutePath));
+                if (skse.State == Services.Plugins.SkseState.Mismatch)
+                {
+                    step.Message = $"游戏已更新到 {skse.GameVersion}，但装的 SKSE 只支持 {skse.SupportedText}。"
+                                   + "通过 SKSE 启动会报错，依赖 SKSE 的 MOD 也不会生效。";
+                    session.Blocker = LaunchBlocker.SkseVersionMismatch;
+                    return false;
+                }
+            }
 
             if (context.UsesVirtualDeployment)
             {
@@ -353,7 +372,7 @@ namespace UEModManager.Services
             LaunchPreparation preparation)
         {
             var executable = context.ExecutablePath;
-            foreach (var relative in engine.PreferredLaunchExecutables)
+            foreach (var relative in context.SkipPreferredLauncher ? [] : engine.PreferredLaunchExecutables)
             {
                 if (string.IsNullOrEmpty(context.GameRootPath)) break;
                 var candidate = Path.GetFullPath(Path.Combine(context.GameRootPath, relative));
@@ -369,6 +388,10 @@ namespace UEModManager.Services
                 ? Path.GetDirectoryName(executable) ?? context.WorkingDirectory
                 : context.WorkingDirectory;
         }
+
+        private static bool UsesSkseLoader(LaunchPreparation preparation)
+            => string.Equals(Path.GetFileName(preparation.LaunchExecutable), Services.Plugins.SkseCompatibility.LoaderFileName,
+                StringComparison.OrdinalIgnoreCase);
 
         private VfsPlanRequest CreateVfsRequest(ResolvedView view, LaunchContext context, LaunchPreparation preparation)
         {

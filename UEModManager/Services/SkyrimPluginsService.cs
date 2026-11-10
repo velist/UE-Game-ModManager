@@ -61,6 +61,78 @@ namespace UEModManager.Services
             return result;
         }
 
+        /// <summary>
+        /// 插件顺序页的内容：本体与创意俱乐部、启用的 MOD 插件（带所属 MOD）、缺前置时库里能补上的 MOD。
+        /// 与 <see cref="Resolve"/> 用同一份最终视图，页面上看到的就是启动时会写进 plugins.txt 的顺序。
+        /// </summary>
+        public SkyrimPluginReportResult BuildReport(ResolvedView view, IReadOnlyList<LibraryPlugin> libraryPlugins)
+        {
+            var dataDirectory = Path.GetFullPath(Path.Combine(view.GameRootPath, "Data"));
+            var owned = view.Entries
+                .Where(e => IsInDataDirectory(e.TargetAbsolutePath, dataDirectory))
+                .OrderBy(e => e.Priority)
+                .ThenBy(e => Path.GetFileName(e.TargetAbsolutePath), StringComparer.OrdinalIgnoreCase)
+                .Select(e => new OwnedPlugin(Path.GetFileName(e.TargetAbsolutePath), ReadHeader(e.SourceAbsolutePath),
+                    e.PackageKey, e.PackageDisplayName))
+                .ToList();
+
+            var inGameFolder = Directory.Exists(dataDirectory)
+                ? Directory.EnumerateFiles(dataDirectory).Where(SkyrimLoadOrder.IsPluginFile).Select(Path.GetFileName).OfType<string>().ToList()
+                : [];
+            var inGameSet = new HashSet<string>(inGameFolder, StringComparer.OrdinalIgnoreCase);
+
+            // 本体总是先加载；创意俱乐部按 Skyrim.ccc 的顺序，只有文件在才加载。
+            var implicitPlugins = SkyrimLoadOrder.ImplicitMasters
+                .Where(m => inGameSet.Count == 0 || inGameSet.Contains(m))
+                .ToList();
+            var cccPath = Path.Combine(view.GameRootPath, "Skyrim.ccc");
+            try
+            {
+                if (File.Exists(cccPath))
+                    implicitPlugins.AddRange(SkyrimPluginReport.ParseCreationClubList(File.ReadAllText(cccPath))
+                        .Where(inGameSet.Contains));
+            }
+            catch (IOException ex)
+            {
+                _logger.LogWarning(ex, "Cannot read Skyrim.ccc");
+            }
+
+            return SkyrimPluginReport.Build(implicitPlugins, owned, inGameFolder, libraryPlugins);
+        }
+
+        /// <summary>读一个库里插件的前置（给"一键修好"逐层补前置用）。读不出时返回空列表。</summary>
+        public IReadOnlyList<string> ReadMasters(string sourcePath) => ReadHeader(sourcePath)?.Masters ?? [];
+
+        public static bool IsInDataDirectory(string targetAbsolutePath, string dataDirectory)
+            => SkyrimLoadOrder.IsPluginFile(targetAbsolutePath)
+               && string.Equals(Path.GetDirectoryName(Path.GetFullPath(targetAbsolutePath)), dataDirectory,
+                   StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// SKSE 与游戏版本是否匹配。<paramref name="deployedRootFiles"/> 是这次会部署进游戏根目录的文件（SKSE 装成 MOD 时），
+        /// 与游戏根目录里已有的文件合起来判断。
+        /// </summary>
+        public SkseStatus EvaluateSkse(string gameRootPath, IEnumerable<string> deployedRootFiles)
+        {
+            if (string.IsNullOrWhiteSpace(gameRootPath))
+                return new SkseStatus(SkseState.Unknown, null, []);
+            var names = new List<string>(deployedRootFiles.Select(Path.GetFileName).OfType<string>());
+            string? version = null;
+            try
+            {
+                if (Directory.Exists(gameRootPath))
+                    names.AddRange(Directory.EnumerateFiles(gameRootPath).Select(Path.GetFileName).OfType<string>());
+                var exe = Path.Combine(gameRootPath, "SkyrimSE.exe");
+                if (File.Exists(exe))
+                    version = System.Diagnostics.FileVersionInfo.GetVersionInfo(exe).FileVersion;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Cannot read SKSE / game version");
+            }
+            return SkseCompatibility.Evaluate(version, names);
+        }
+
         /// <summary>阻止启动的问题，翻译成玩家能看懂的话；没有则返回 null。</summary>
         public static string? DescribeBlockingProblems(SkyrimLoadOrderResult result)
         {

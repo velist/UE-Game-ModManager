@@ -773,6 +773,20 @@ namespace UEModManager.ViewModels
             return result;
         }
 
+        /// <summary>
+        /// 按包键启用一批 MOD（老滚"一键修好"补前置、2077"启用已在库里的框架"）。
+        /// 找不到对应 MOD 时报错，不把"什么都没做"当成功。
+        /// </summary>
+        public async Task<OperationResult> EnablePackagesAsync(IReadOnlyList<string> packageKeys)
+        {
+            var targets = AllMods
+                .Where(m => packageKeys.Contains(m.RealName, StringComparer.OrdinalIgnoreCase))
+                .ToList();
+            if (targets.Count == 0)
+                return OperationResult.Fail(UiText.Get("没找到要启用的 MOD，请刷新列表后重试。"));
+            return await ToggleModsAsync(targets, true);
+        }
+
         public async Task<OperationResult> ToggleModsAsync(IReadOnlyList<ModInfo> mods, bool enable)
         {
             var changed = false;

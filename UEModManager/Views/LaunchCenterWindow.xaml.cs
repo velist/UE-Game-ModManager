@@ -17,15 +17,26 @@ namespace UEModManager.Views
     public partial class LaunchCenterWindow : Window
     {
         private readonly LaunchViewModel _vm;
+        private readonly GameSupportService _gameSupport;
+
+        /// <summary>
+        /// 由主窗口注入：按包键启用 MOD（走主界面同一套部署与刷新）。老滚缺前置时"一键修好"用它。
+        /// </summary>
+        public Func<System.Collections.Generic.IReadOnlyList<string>, System.Threading.Tasks.Task<Models.OperationResult>>? EnablePackagesAsync { get; set; }
+
+        /// <summary>打开即以原版主程序启动（SKSE 版本不匹配时玩家选了"先不用 SKSE 玩"）。在 <see cref="Initialize"/> 之前设置。</summary>
+        public bool LaunchWithoutSkseOnOpen { get; set; }
 
         public LaunchCenterWindow(
             LaunchOrchestrator launcher,
             ProfileService profileService,
             GameConfigService gameConfig,
             ConflictModuleService conflictModule,
+            GameSupportService gameSupport,
             ILogger<LaunchCenterWindow> logger)
         {
             InitializeComponent();
+            _gameSupport = gameSupport;
 
             _vm = new LaunchViewModel(launcher, profileService, gameConfig, conflictModule, logger);
             _vm.PropertyChanged += Vm_PropertyChanged;
@@ -36,6 +47,8 @@ namespace UEModManager.Views
             _vm.Initialize();
             UpdateUI();
             _ = _vm.RunConflictPreCheckAsync();
+            if (LaunchWithoutSkseOnOpen)
+                Loaded += (_, _) => SafeEvent.Run(this, () => RunLaunchAsync(skipPreferredLauncher: true), null, UiText.Get("启动游戏"));
         }
 
         private void UpdateUI()
@@ -242,33 +255,57 @@ namespace UEModManager.Views
         private void LaunchButton_Click(object sender, MouseButtonEventArgs e)
         {
             e.Handled = true;
-            SafeEvent.Run(this, async () =>
+            SafeEvent.Run(this, () => RunLaunchAsync(skipPreferredLauncher: false), null, UiText.Get("启动游戏"));
+        }
+
+        private async System.Threading.Tasks.Task RunLaunchAsync(bool skipPreferredLauncher)
+        {
+            if (_vm.IsLaunching) return;
+
+            ProgressText.Text = skipPreferredLauncher ? UiText.Get("正在不通过 SKSE 启动...") : UiText.Get("正在启动...");
+            var session = await _vm.LaunchGameAsync(skipPreferredLauncher: skipPreferredLauncher);
+
+            if (session is { Success: false, UsedVirtualDeployment: true, CanFallbackToCopy: true }
+                && OfferCopyFallback(session))
             {
-                if (_vm.IsLaunching) return;
+                ProgressText.Text = UiText.Get("正在用复制方式启动...");
+                session = await _vm.LaunchGameAsync(forceCopyDeployment: true, skipPreferredLauncher: skipPreferredLauncher);
+            }
 
-                ProgressText.Text = UiText.Get("正在启动...");
-                var session = await _vm.LaunchGameAsync();
-
-                if (session is { Success: false, UsedVirtualDeployment: true, CanFallbackToCopy: true }
-                    && OfferCopyFallback(session))
+            // 老滚启动前被拦下：给能直接解决的出路，处理完自动重试一次。
+            if (session is { Success: false, Blocker: Models.LaunchBlocker.SkyrimPlugins })
+            {
+                var report = await System.Threading.Tasks.Task.Run(_gameSupport.BuildReportAsync);
+                if (report.Plugins != null
+                    && await GameSupportPrompts.OfferPluginFixAsync(this, report.Plugins, EnablePackagesAsync))
                 {
-                    ProgressText.Text = UiText.Get("正在用复制方式启动...");
-                    session = await _vm.LaunchGameAsync(forceCopyDeployment: true);
+                    ProgressText.Text = UiText.Get("前置已补上，正在重新启动...");
+                    session = await _vm.LaunchGameAsync(skipPreferredLauncher: skipPreferredLauncher);
                 }
-
-                if (session != null)
+            }
+            if (session is { Success: false, Blocker: Models.LaunchBlocker.SkseVersionMismatch })
+            {
+                var report = await System.Threading.Tasks.Task.Run(_gameSupport.BuildReportAsync);
+                if (report.Skse != null
+                    && GameSupportPrompts.AskSkseMismatch(this, report.Skse) == SkseMismatchChoice.LaunchWithoutSkse)
                 {
-                    RebuildCheckList();
-                    UpdateUI();
-
-                    if (session.Success)
-                    {
-                        // 启动成功后短暂显示状态，然后关闭窗口
-                        await System.Threading.Tasks.Task.Delay(1500);
-                        Close();
-                    }
+                    ProgressText.Text = UiText.Get("正在不通过 SKSE 启动...");
+                    session = await _vm.LaunchGameAsync(skipPreferredLauncher: true);
                 }
-            }, null, UiText.Get("启动游戏"));
+            }
+
+            if (session != null)
+            {
+                RebuildCheckList();
+                UpdateUI();
+
+                if (session.Success)
+                {
+                    // 启动成功后短暂显示状态，然后关闭窗口
+                    await System.Threading.Tasks.Task.Delay(1500);
+                    Close();
+                }
+            }
         }
 
         /// <summary>
