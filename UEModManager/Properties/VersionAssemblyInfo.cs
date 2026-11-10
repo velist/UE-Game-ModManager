@@ -23,6 +23,6 @@ using System.Reflection;
 [assembly: AssemblyConfiguration("Release")]
 #endif
 
-[assembly: AssemblyVersion("2.1.3.1")]
-[assembly: AssemblyFileVersion("2.1.3.1")]
+[assembly: AssemblyVersion("2.1.3.2")]
+[assembly: AssemblyFileVersion("2.1.3.2")]
 [assembly: AssemblyInformationalVersion("2.1.3")]
