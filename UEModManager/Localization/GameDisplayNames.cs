@@ -19,7 +19,9 @@ public static class GameDisplayNames
         ["识质存在"] = "PRAGMATA",
         ["无主之地4"] = "Borderlands 4",
         ["死亡搁浅2"] = "Death Stranding 2",
-        ["杀戮尖塔2"] = "Slay the Spire 2"
+        ["杀戮尖塔2"] = "Slay the Spire 2",
+        ["上古卷轴5 特别版"] = "The Elder Scrolls V: Skyrim Special Edition",
+        ["赛博朋克2077"] = "Cyberpunk 2077"
     };
 
     public static string For(string name)

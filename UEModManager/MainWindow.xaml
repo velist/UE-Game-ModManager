@@ -23,6 +23,35 @@
     </Window.CommandBindings>
 
     <Window.Resources>
+        <!-- 老滚/2077 专属标记（需要的前置 / 缺前置）：正常为灰色描边，有问题为红色 -->
+        <Style x:Key="SupportBadgeChip" TargetType="Border">
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="6,1"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="#3F3F46"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="ToolTip" Value="{Binding SupportBadgeTooltip}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding SupportBadgeIsProblem}" Value="True">
+                    <Setter Property="BorderBrush" Value="#77EF4444"/>
+                    <Setter Property="Background" Value="#3F1D1D"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="SupportBadgeText" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Foreground" Value="{StaticResource Text400Brush}"/>
+            <Setter Property="Text" Value="{Binding SupportBadgeText}"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="MaxWidth" Value="220"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding SupportBadgeIsProblem}" Value="True">
+                    <Setter Property="Foreground" Value="#FCA5A5"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
         <!-- 类型切换（全部 / MOD / 插件 / 配置）的分段按钮。
              IsChecked 经 OptionEqualsToBoolConverter 双向绑 ModList.KindFilter，
              勾选态统一由 IsChecked 触发器画，四个按钮共用一份样式。 -->
@@ -357,6 +386,35 @@
                                                        FontSize="12" VerticalAlignment="Center"/>
                                         </Grid>
                                     </Border>
+
+                                    <!-- 老滚「插件顺序」/ 2077「前置框架」：只在这两款游戏显示，右侧红色角标 = 待处理的问题数 -->
+                                    <Border x:Name="NavGameSupport" CornerRadius="8" Padding="8,8,12,8" Margin="0,4,0,0"
+                                            Background="Transparent" Cursor="Hand" Visibility="Collapsed"
+                                            MouseLeftButtonDown="NavGameSupport_Click">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Orientation="Horizontal">
+                                                <Viewbox Width="16" Height="16" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                    <Canvas Width="24" Height="24">
+                                                        <Path x:Name="NavGameSupportIcon" Data="M8,6 L21,6 M8,12 L21,12 M8,18 L21,18 M3,6 L4,6 M3,12 L4,12 M3,18 L4,18"
+                                                              Stroke="{StaticResource Text500Brush}" StrokeThickness="2"
+                                                              StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                                    </Canvas>
+                                                </Viewbox>
+                                                <TextBlock x:Name="NavGameSupportText" Text="{loc:Text &#x27;插件顺序&#x27;}" Foreground="{StaticResource Text500Brush}"
+                                                           FontSize="13" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <Border x:Name="NavGameSupportBadge" Grid.Column="1" MinWidth="18" Height="18" CornerRadius="9"
+                                                    Padding="5,0" Background="{StaticResource StatusRedBrush}" Visibility="Collapsed"
+                                                    VerticalAlignment="Center">
+                                                <TextBlock x:Name="NavGameSupportBadgeText" Foreground="White" FontSize="11"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                        </Grid>
+                                    </Border>
                                 </StackPanel>
 
                                 <!-- 分类目录 Group -->
@@ -672,8 +730,13 @@
                     </WrapPanel>
                 </Border>
 
+                <!-- 老滚 / 2077 专属体检条：一眼看出要不要处理，每张卡片带处理按钮（其他游戏不显示） -->
+                <Border x:Name="GameHealthHost" DockPanel.Dock="Top" Padding="32,0,32,8" Visibility="Collapsed">
+                    <views:GameHealthStrip x:Name="GameHealth"/>
+                </Border>
+
                 <!-- SubHeader -->
-                <Border DockPanel.Dock="Top" Padding="32,8">
+                <Border x:Name="SubHeaderBar" DockPanel.Dock="Top" Padding="32,8">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -1108,6 +1171,10 @@
                                                             <TextBlock Text="{loc:Text '重复'}" FontSize="11"
                                                                        Foreground="{StaticResource Text400Brush}"/>
                                                         </Border>
+                                                        <Border Style="{StaticResource SupportBadgeChip}" Margin="6,0,0,0"
+                                                                Visibility="{Binding HasSupportProblem, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                            <TextBlock Style="{StaticResource SupportBadgeText}" MaxWidth="120"/>
+                                                        </Border>
                                                     </StackPanel>
                                                     <TextBlock Grid.Column="2" Text="{Binding FormattedSize}" FontSize="11"
                                                                Foreground="{StaticResource Text500Brush}"
@@ -1228,6 +1295,10 @@
                                                     <TextBlock Text="{loc:Text '重复'}" FontSize="11"
                                                                Foreground="{StaticResource Text400Brush}"/>
                                                 </Border>
+                                                <Border Style="{StaticResource SupportBadgeChip}" Margin="6,0,0,0"
+                                                        Visibility="{Binding HasSupportBadge, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                    <TextBlock Style="{StaticResource SupportBadgeText}"/>
+                                                </Border>
                                             </StackPanel>
                                             <TextBlock Text="{Binding RealName}" FontSize="11"
                                                        Foreground="{StaticResource Text600Brush}"
@@ -1268,6 +1339,8 @@
                             </ListView.ItemTemplate>
                         </ListView>
                         </Grid>
+                        <!-- 老滚「插件顺序」/ 2077「前置框架」专属页，点侧边栏对应项时盖住 MOD 列表 -->
+                        <views:GameSupportPanel x:Name="GameSupportPage" Visibility="Collapsed" Margin="6,0"/>
                         <StackPanel x:Name="EmptyStatePanel" VerticalAlignment="Center" HorizontalAlignment="Center"
                                     Visibility="Collapsed" Margin="0,100,0,0">
                             <TextBlock x:Name="EmptyStateIcon" Text="📦" FontSize="48" HorizontalAlignment="Center" Margin="0,0,0,16"/>

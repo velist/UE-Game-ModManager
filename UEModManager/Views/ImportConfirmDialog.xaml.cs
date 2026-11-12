@@ -121,14 +121,18 @@ namespace UEModManager.Views
         }
 
         /// <summary>
-        /// RE 引擎的插件/配置不需要玩家填安装目录：.lua 进 reframework/autorun/、natives/ 原样进游戏根，
-        /// 由导入服务按 ReEngineModLayout 定位。默认值 Binaries/Win64 是 UE 的目录，填进去反而装错。
+        /// 安装位置由导入规则决定，玩家不必填安装目录。
+        /// 两条来源合并成一个判据：游戏根布局（上古卷轴5 / 赛博朋克2077，由 <c>RootLayout</c> 数据驱动）
+        /// 与 RE / RAGE 的固定布局（RE 的 natives/、reframework/ 与 GTA5 的 Gta5ModLayout，
+        /// 由 ReEngineModLayout / Gta5ModLayout 定位，档案里没有 RootLayout 字段）。
         /// </summary>
-        private bool LayoutDecidesTargetPath => _gameConfig.CurrentEngineType is EngineType.REEngine or EngineType.RageEngine;
+        private bool LayoutDecidesTargetPath => _importService.UsesGameRootLayout
+            || _gameConfig.CurrentEngineType is EngineType.REEngine or EngineType.RageEngine;
 
         private void UpdateTargetPathPanel()
         {
-            var hasNonMod = _fileEntries.Any(f => f.Kind != PackageKind.Mod && f.ShouldImport) && !LayoutDecidesTargetPath;
+            var hasNonMod = !LayoutDecidesTargetPath
+                && _fileEntries.Any(f => f.Kind != PackageKind.Mod && f.ShouldImport);
             TargetPathPanel.Visibility = hasNonMod ? Visibility.Visible : Visibility.Collapsed;
             if (!hasNonMod || !string.IsNullOrWhiteSpace(TargetPathTextBox.Text))
                 return;

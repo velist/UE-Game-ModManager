@@ -365,7 +365,9 @@ namespace UEModManager.Services
                 "死亡搁浅2",
                 "杀戮尖塔2",
                 Gta5Game.LegacyGameName,
-                Gta5Game.EnhancedGameName
+                Gta5Game.EnhancedGameName,
+                SkyrimGameName,
+                Cyberpunk2077GameName
             };
 
             foreach (var custom in GetCustomGames())
@@ -506,6 +508,14 @@ namespace UEModManager.Services
             {
                 if (string.IsNullOrEmpty(gamePath) || !Directory.Exists(gamePath))
                     return null;
+
+                // 游戏根布局的游戏：主程序位置固定，直接取，不扫描（2077 的 bin/x64 下还有好几个 exe）。
+                var rootExecutable = EngineProfile.Get(GetEngineType(gameName)).GameRootExecutable;
+                if (rootExecutable != null)
+                {
+                    var fixedPath = Path.GetFullPath(Path.Combine(gamePath, rootExecutable));
+                    return File.Exists(fixedPath) ? fixedPath : null;
+                }
 
                 // 1) 约定路径。只在"名称匹配命中"或"只有唯一候选"时采信：
                 //    候选集不完整，此时用体积回退去猜的代价是启动错误的程序。
@@ -758,8 +768,12 @@ namespace UEModManager.Services
         {
             "黑神话·悟空", "剑星", "剑星 (CNS)", "光与影：33号远征队", "明末·渊虚之羽", "影之刃零",
             "暗黑破坏神4", "生化危机9", "识质存在", "无主之地4", "死亡搁浅2", "杀戮尖塔2",
-            Gta5Game.LegacyGameName, Gta5Game.EnhancedGameName
+            Gta5Game.LegacyGameName, Gta5Game.EnhancedGameName,
+            SkyrimGameName, Cyberpunk2077GameName
         };
+
+        public const string SkyrimGameName = "上古卷轴5 特别版";
+        public const string Cyberpunk2077GameName = "赛博朋克2077";
 
         /// <summary>
         /// 获取指定游戏的引擎类型。内置游戏返回 UE，自定义游戏查配置。
@@ -774,6 +788,8 @@ namespace UEModManager.Services
             if (gameName == "生化危机9" || gameName == "识质存在") return EngineType.REEngine;
             if (gameName == "暗黑破坏神4") return EngineType.Diablo4Engine;
             if (Gta5Game.IsGta5(gameName)) return EngineType.RageEngine;
+            if (gameName == SkyrimGameName) return EngineType.CreationEngine;
+            if (gameName == Cyberpunk2077GameName) return EngineType.REDengine;
 
             if (IsBuiltInGame(gameName)) return EngineType.UnrealEngine;
 

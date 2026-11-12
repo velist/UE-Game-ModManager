@@ -360,6 +360,9 @@ namespace UEModManager
                     services.AddSingleton<ResolvedViewBuilder>();
 
                     // v2.0 Phase 9: 启动编排
+                    services.AddSingleton<VfsLaunchService>();
+                    services.AddSingleton<SkyrimPluginsService>();
+                    services.AddSingleton<GameSupportService>();
                     services.AddSingleton<LaunchOrchestrator>();
 
                     // Phase 11: 诊断包导出

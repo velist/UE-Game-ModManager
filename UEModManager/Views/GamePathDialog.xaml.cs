@@ -251,6 +251,10 @@ namespace UEModManager.Views
 
         private AutoSearchResult BuildAutoSearchResult(string gameName, EngineType engineType)
         {
+            var rootExecutable = EngineProfile.Get(engineType).GameRootExecutable;
+            if (rootExecutable != null)
+                return BuildRootLayoutSearchResult(gameName, engineType, rootExecutable);
+
             var gameSearchPaths = GetGameSearchPaths(gameName);
             var foundGamePath = string.Empty;
             var foundExePath = string.Empty;
@@ -331,6 +335,40 @@ namespace UEModManager.Views
                 ModPath = modPath,
                 BackupPath = backupPath,
                 ExecutableName = string.IsNullOrEmpty(foundExePath) ? string.Empty : Path.GetFileName(foundExePath),
+                StatusText = statusText
+            };
+        }
+
+        /// <summary>
+        /// 游戏根布局的游戏（上古卷轴5、赛博朋克2077）："游戏路径"记游戏根，主程序记相对游戏根的路径，
+        /// MOD 路径取引擎的默认 MOD 目录。这些游戏走虚拟加载，不在游戏目录里预先建 MOD 目录。
+        /// </summary>
+        private AutoSearchResult BuildRootLayoutSearchResult(string gameName, EngineType engineType, string rootExecutable)
+        {
+            foreach (var searchPath in GetGameSearchPaths(gameName))
+            {
+                var root = Services.Paths.GameRootLocator.Locate(searchPath, rootExecutable, File.Exists);
+                if (root == null) continue;
+                return RootLayoutResult(gameName, engineType, root, rootExecutable,
+                    UiText.Interpolate($"✓ 找到游戏: {Path.GetFileName(rootExecutable)}"));
+            }
+
+            return new AutoSearchResult
+            {
+                StatusText = UiText.Get("✗ 未找到游戏，请手动选择")
+            };
+        }
+
+        private AutoSearchResult RootLayoutResult(string gameName, EngineType engineType, string root,
+            string rootExecutable, string statusText)
+        {
+            var modDirectory = EngineProfile.Get(engineType).DefaultModPathPatterns.FirstOrDefault() ?? "";
+            return new AutoSearchResult
+            {
+                GamePath = root,
+                ModPath = Path.Combine(root, modDirectory.Replace('/', Path.DirectorySeparatorChar)),
+                BackupPath = ResolveBackupPath(gameName, root),
+                ExecutableName = rootExecutable.Replace('/', Path.DirectorySeparatorChar),
                 StatusText = statusText
             };
         }
@@ -904,6 +942,7 @@ namespace UEModManager.Views
                 "光与影：33号远征队" => new[] { "Clair Obscur Expedition 33", "Expedition 33", "Expedition33", "Sandfall", "光与影", "33号远征队" },
                 "艾尔登法环" => new[] { "Elden Ring", "EldenRing", "艾尔登法环" },
                 "赛博朋克2077" => new[] { "Cyberpunk 2077", "Cyberpunk2077", "赛博朋克" },
+                "上古卷轴5 特别版" => new[] { "Skyrim Special Edition", "SkyrimSE", "Skyrim", "上古卷轴" },
                 "巫师3" => new[] { "The Witcher 3 Wild Hunt", "Witcher3", "巫师3" },
                 "无主之地4" => new[] { "Borderlands 4", "Borderlands4", "BorderLands 4", "BorderLands4", "无主之地4", "无主之地 4" },
                 "影之刃零" => new[] { "PBZ", "Phantom Blade Zero", "PhantomBladeZero", "影之刃零" },
@@ -1080,6 +1119,8 @@ namespace UEModManager.Views
                 _ when Gta5Game.TryGetEdition(gameName, out var edition) => Gta5Game.InstallDirectoryKeywords(edition).ToArray(),
                 "艾尔登法环" => new[] { "Elden Ring", "EldenRing" },
                 "赛博朋克2077" => new[] { "Cyberpunk 2077", "Cyberpunk2077" },
+                // Steam installdir
+                "上古卷轴5 特别版" => new[] { "Skyrim Special Edition" },
                 "巫师3" => new[] { "The Witcher 3 Wild Hunt", "Witcher3" },
                 _ => new[] { coreGameName, coreGameName.Replace(" ", ""), coreGameName.Replace(" ", "_"), coreGameName.Replace("·", " "), gameName }
             };
@@ -1136,6 +1177,23 @@ namespace UEModManager.Views
 
             if (dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK)
             {
+                var engineType = GetConfiguredEngineType();
+                var rootExecutable = EngineProfile.Get(engineType).GameRootExecutable;
+                if (rootExecutable != null)
+                {
+                    // 游戏根布局的游戏：不管选的是游戏根还是 bin\x64、Data，都定位回游戏根并带出 MOD 路径。
+                    var root = Services.Paths.GameRootLocator.Locate(dialog.SelectedPath, rootExecutable, File.Exists);
+                    if (root == null)
+                    {
+                        SearchStatusText.Text = UiText.Interpolate(
+                            $"所选目录里没找到 {Path.GetFileName(rootExecutable)}，请选择游戏的安装目录。");
+                        return;
+                    }
+                    ApplyAutoSearchResult(RootLayoutResult(GameName, engineType, root, rootExecutable,
+                        UiText.Interpolate($"✓ 找到游戏: {Path.GetFileName(rootExecutable)}")));
+                    return;
+                }
+
                 GamePath = dialog.SelectedPath;
                 GamePathTextBox.Text = Services.Paths.VolumePaths.UppercaseDriveLetter(dialog.SelectedPath);
             }

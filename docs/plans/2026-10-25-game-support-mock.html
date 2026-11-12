@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>爱酱MOD管理器 · 赛博朋克2077 / 上古卷轴5 管理思路演示</title>
+<!--
+  演示用 mock，不是实现。
+  配色、圆角、字体取自 UEModManager/Themes/CyberDarkTheme.xaml，布局对齐 MainWindow.xaml
+  （36px 标题栏 / 256px 侧边栏 / 主内容区 / 右侧 360px 详情面板——这里拿来放「设计说明」）。
+  MOD 名称与数量均为示例数据。
+-->
+<style>
+:root{
+  --bg:#030303; --surface:#0f0f11; --hover:#1a1a1d; --titlebar:#0a0a0c;
+  --primary:#06b6d4; --primary-light:#22d3ee; --primary-bg:#06b6d420;
+  --border:#27272a; --border-light:#3f3f46;
+  --t100:#f4f4f5; --t200:#e4e4e7; --t300:#d4d4d8; --t400:#a1a1aa; --t500:#8b8b94; --t600:#7e7e87;
+  --green:#22c55e; --orange:#f97316; --red:#ef4444;
+  --plugin:#a855f7; --plugin-bg:#a855f720; --config:#f59e0b; --config-bg:#f59e0b20;
+  --r-sm:8px; --r-md:12px; --r-lg:16px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#000;overflow:hidden}
+body{padding-top:36px;font-family:"Source Han Sans SC","Microsoft YaHei UI","Segoe UI",sans-serif;color:var(--t200);font-size:13px;
+  display:flex;align-items:center;justify-content:center}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+code,.mono{font-family:"Cascadia Code",Consolas,monospace;font-size:12px}
+
+/* 窗口固定 1440×900，按视口缩放 */
+#win{width:1440px;height:900px;background:var(--bg);border:1px solid var(--border);border-radius:10px;overflow:hidden;
+  display:flex;flex-direction:column;transform-origin:center;flex-shrink:0;box-shadow:0 30px 80px #000c}
+.titlebar{height:36px;background:var(--titlebar);display:flex;align-items:center;padding:0 14px;color:var(--t500);font-size:12px;
+  border-bottom:1px solid var(--border);gap:10px}
+.titlebar .dots{margin-left:auto;display:flex;gap:18px;color:var(--t600)}
+.body{flex:1;display:flex;min-height:0}
+
+/* 侧边栏 */
+.side{width:256px;background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:18px 14px;gap:18px}
+.logo{display:flex;align-items:center;gap:10px;font-weight:700;color:var(--t100);font-size:15px}
+.logo i{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,var(--primary),#0e7490);display:block}
+.gsw{display:flex;flex-direction:column;gap:6px}
+.gsw .label,.navlabel{font-size:11px;color:var(--t600);letter-spacing:.08em;padding:0 6px}
+.game{display:flex;align-items:center;gap:10px;padding:10px;border-radius:var(--r-sm);border:1px solid transparent;text-align:left;transition:.18s}
+.game:hover{background:var(--hover)}
+.game.on{background:var(--hover);border-color:var(--border-light)}
+.game .cover{width:34px;height:34px;border-radius:7px;flex-shrink:0;display:grid;place-items:center;font-weight:800;font-size:11px;color:#000}
+.game .meta b{display:block;color:var(--t100);font-weight:600;font-size:13px}
+.game .meta span{font-size:11px;color:var(--t500)}
+.nav{display:flex;flex-direction:column;gap:2px}
+.navitem{display:flex;align-items:center;justify-content:space-between;padding:9px 10px;border-radius:var(--r-sm);color:var(--t400);text-align:left;transition:.15s}
+.navitem:hover{background:var(--hover);color:var(--t200)}
+.navitem.on{background:var(--primary-bg);color:var(--primary-light)}
+.navitem .cnt{font-size:11px;color:var(--t600)}
+.navitem .warn{min-width:18px;height:18px;border-radius:9px;background:var(--red);color:#fff;font-size:11px;display:grid;place-items:center;padding:0 5px}
+.navitem .warn.o{background:var(--orange)}
+.side .foot{margin-top:auto;font-size:11px;color:var(--t600);line-height:1.6;padding:0 6px}
+
+/* 主内容 */
+.main{flex:1;display:flex;flex-direction:column;min-width:0}
+.header{display:flex;align-items:center;gap:10px;padding:16px 24px 12px}
+.search{flex:1;max-width:340px;height:36px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--surface);display:flex;align-items:center;padding:0 12px;color:var(--t600)}
+.hbtn{height:36px;padding:0 14px;border-radius:var(--r-sm);border:1px solid var(--border);background:var(--surface);color:var(--t300);transition:.15s}
+.hbtn:hover{border-color:var(--border-light);background:var(--hover)}
+.hbtn.primary{background:var(--primary);border-color:var(--primary);color:#001014;font-weight:600}
+.hbtn.primary:hover{background:var(--primary-light)}
+.hsep{width:1px;height:20px;background:var(--border)}
+.spacer{flex:1}
+
+/* 体检条：一眼看出要不要处理 */
+.health{margin:0 24px 14px;display:flex;gap:10px}
+.hc{flex:1;border:1px solid var(--border);background:var(--surface);border-radius:var(--r-md);padding:12px 14px;display:flex;align-items:center;gap:12px;min-width:0}
+.hc .dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.hc .tx{min-width:0;flex:1}
+.hc .tx b{display:block;color:var(--t100);font-weight:600;font-size:13px;line-height:1.4}
+.hc .tx span{font-size:11.5px;color:var(--t500)}
+.hc.bad{border-color:#ef444466;background:#ef44440d}
+.hc.mid{border-color:#f9731655;background:#f973160a}
+.fix{flex-shrink:0;height:28px;padding:0 12px;border-radius:7px;background:var(--t100);color:#000;font-size:12px;font-weight:600}
+.fix:hover{background:#fff}
+.fix.ghost{background:none;border:1px solid var(--border-light);color:var(--t300);font-weight:400}
+
+.tabs{display:flex;gap:4px;margin:0 24px;border-bottom:1px solid var(--border)}
+.tab{padding:10px 14px;color:var(--t500);border-bottom:2px solid transparent;margin-bottom:-1px;transition:.15s}
+.tab:hover{color:var(--t200)}
+.tab.on{color:var(--t100);border-bottom-color:var(--primary)}
+.content{flex:1;overflow:auto;padding:16px 24px 24px;min-height:0}
+.content::-webkit-scrollbar,.notes::-webkit-scrollbar{width:8px}
+.content::-webkit-scrollbar-thumb,.notes::-webkit-scrollbar-thumb{background:var(--border-light);border-radius:4px}
+
+/* 列表 */
+.table{border:1px solid var(--border);border-radius:var(--r-md);overflow:hidden;background:var(--surface)}
+.tr{display:grid;align-items:center;gap:12px;padding:0 16px;min-height:52px;border-top:1px solid var(--border)}
+.tr:first-child{border-top:0}
+.tr.head{min-height:36px;color:var(--t600);font-size:11.5px;background:#0b0b0d}
+.tr:not(.head):hover{background:#141417}
+.tr.off{opacity:.5}
+.name{min-width:0}.name b{color:var(--t100);font-weight:600;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.name span{font-size:11.5px;color:var(--t500)}
+.kind{display:inline-block;font-size:11px;padding:2px 7px;border-radius:5px;font-weight:600}
+.k-mod{background:var(--primary-bg);color:var(--primary-light)}
+.k-plugin{background:var(--plugin-bg);color:#c084fc}
+.k-config{background:var(--config-bg);color:#fbbf24}
+.k-esm{background:#3b82f622;color:#93c5fd}
+.k-esp{background:var(--primary-bg);color:var(--primary-light)}
+.k-esl{background:#22c55e1f;color:#86efac}
+.path{color:var(--t400);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;display:block}
+.chips{display:flex;gap:5px;flex-wrap:wrap}
+.chip{font-size:11px;padding:2px 7px;border-radius:5px;border:1px solid var(--border-light);color:var(--t400);white-space:nowrap}
+.chip.ok{border-color:#22c55e55;color:#86efac}
+.chip.bad{border-color:#ef444477;color:#fca5a5;background:#ef444412}
+.chip.mid{border-color:#f9731677;color:#fdba74}
+.sw{width:34px;height:20px;border-radius:10px;background:var(--border-light);position:relative;transition:.18s;flex-shrink:0}
+.sw::after{content:"";position:absolute;left:3px;top:3px;width:14px;height:14px;border-radius:50%;background:#fff;transition:.18s}
+.sw.on{background:var(--primary)}
+.sw.on::after{left:17px}
+.size{color:var(--t500);font-size:12px;text-align:right}
+
+.sec-title{display:flex;align-items:baseline;gap:10px;margin:4px 0 10px}
+.sec-title h3{font-size:15px;color:var(--t100);font-weight:600}
+.sec-title span{font-size:12px;color:var(--t500)}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.card{border:1px solid var(--border);background:var(--surface);border-radius:var(--r-md);padding:16px;display:flex;flex-direction:column;gap:8px;transition:.18s}
+.card:hover{border-color:var(--border-light);transform:translateY(-2px)}
+.card .top{display:flex;align-items:center;justify-content:space-between}
+.card b{color:var(--t100);font-size:14px}
+.card p{color:var(--t500);font-size:12px;line-height:1.6}
+.card .row{display:flex;justify-content:space-between;font-size:12px;color:var(--t400)}
+.card.bad{border-color:#ef444466}
+.card.mid{border-color:#f9731655}
+.status{font-size:11.5px;font-weight:600}
+.status.ok{color:var(--green)}.status.bad{color:var(--red)}.status.mid{color:var(--orange)}
+
+.callout{border:1px solid var(--border);border-radius:var(--r-md);padding:14px 16px;background:#0b0b0d;color:var(--t400);line-height:1.7;font-size:12.5px;margin-bottom:14px}
+.callout b{color:var(--t100)}
+.callout.warn{border-color:#ef444466;background:#ef44440d}
+.callout.warn b{color:#fca5a5}
+
+/* 冲突组 */
+.cgroup{border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface);margin-bottom:12px;overflow:hidden}
+.cgroup .ch{padding:12px 16px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--border)}
+.cgroup .ch b{color:var(--t100)}
+.cgroup .ch span{color:var(--t500);font-size:12px}
+.copt{display:flex;align-items:center;gap:12px;padding:12px 16px;border-top:1px solid var(--border);transition:.15s;cursor:pointer}
+.copt:first-of-type{border-top:0}
+.copt:hover{background:#141417}
+.radio{width:16px;height:16px;border-radius:50%;border:2px solid var(--border-light);flex-shrink:0;position:relative}
+.copt.on .radio{border-color:var(--primary)}
+.copt.on .radio::after{content:"";position:absolute;inset:3px;border-radius:50%;background:var(--primary)}
+.copt .win{margin-left:auto;font-size:11.5px;color:var(--green);font-weight:600}
+.copt .lose{margin-left:auto;font-size:11.5px;color:var(--t600)}
+pre.file{background:#070708;border:1px solid var(--border);border-radius:var(--r-sm);padding:12px 14px;color:var(--t300);line-height:1.7;font-family:"Cascadia Code",Consolas,monospace;font-size:12px;white-space:pre}
+pre.file .c{color:var(--t600)}
+pre.file .hl{color:var(--primary-light)}
+
+/* 插件顺序 */
+.lo .tr{grid-template-columns:40px 56px 1fr 280px 110px}
+.idx{color:var(--t600);font-family:"Cascadia Code",Consolas,monospace;font-size:12px}
+.lo .tr.err{background:#ef44440e}
+.lo .tr.moved{animation:flash 1.2s ease}
+@keyframes flash{0%{background:#06b6d433}100%{background:transparent}}
+.loc{display:flex;gap:18px;font-size:12px;color:var(--t500);margin-left:auto}
+.loc b{color:var(--t100);font-weight:600}
+.bar{height:4px;border-radius:2px;background:var(--border);overflow:hidden;width:90px;display:inline-block;vertical-align:middle;margin-left:6px}
+.bar i{display:block;height:100%;background:var(--primary)}
+
+/* 右侧设计说明 */
+.notes{width:360px;border-left:1px solid var(--border);background:var(--surface);overflow:auto;padding:20px 20px 28px;flex-shrink:0;transition:width .25s,padding .25s}
+.notes.hide{width:0;padding:0;border:0;overflow:hidden}
+.notes .nt{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
+.notes h2{font-size:15px;color:var(--t100)}
+.notes .sub{font-size:11.5px;color:var(--t600);margin-bottom:16px}
+.notes h4{font-size:12px;color:var(--primary-light);margin:16px 0 8px;letter-spacing:.04em}
+.notes p,.notes li{color:var(--t400);font-size:12.5px;line-height:1.75}
+.notes ul{padding-left:16px}
+.notes li{margin-bottom:4px}
+.notes b{color:var(--t200);font-weight:600}
+.tagline{display:inline-block;font-size:10.5px;padding:1px 6px;border-radius:4px;margin-right:4px;vertical-align:1px}
+.t-reuse{background:#22c55e1f;color:#86efac}
+.t-new{background:#f973161f;color:#fdba74}
+.t-tbd{background:#a855f71f;color:#d8b4fe}
+
+/* 弹窗 */
+.mask{position:absolute;inset:0;background:#000b;display:none;align-items:center;justify-content:center;z-index:10}
+.mask.show{display:flex;animation:fade .18s}
+@keyframes fade{from{opacity:0}}
+.dlg{width:720px;max-height:760px;background:var(--surface);border:1px solid var(--border-light);border-radius:var(--r-lg);display:flex;flex-direction:column;overflow:hidden;animation:pop .22s cubic-bezier(.2,.9,.3,1.2)}
+@keyframes pop{from{transform:scale(.96);opacity:0}}
+.dlg .dh{padding:18px 22px 6px}
+.dlg .dh h3{font-size:16px;color:var(--t100)}
+.dlg .dh p{font-size:12px;color:var(--t500);margin-top:4px}
+.dlg .db{padding:12px 22px;overflow:auto}
+.dlg .df{padding:14px 22px;border-top:1px solid var(--border);display:flex;gap:10px;justify-content:flex-end;align-items:center}
+.dlg .df .hint{margin-right:auto;font-size:12px;color:var(--t500)}
+.steps{display:flex;gap:6px;margin:10px 0 4px}
+.steps i{flex:1;height:3px;border-radius:2px;background:var(--border)}
+.steps i.on{background:var(--primary)}
+.opts{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.opt{border:1px solid var(--border);border-radius:var(--r-md);padding:12px;display:flex;flex-direction:column;gap:8px;text-align:left;transition:.15s}
+.opt:hover{border-color:var(--border-light)}
+.opt.on{border-color:var(--primary);background:#06b6d40d}
+.opt .ph{height:96px;border-radius:8px;border:1px dashed var(--border-light);display:grid;place-items:center;color:var(--t600);font-size:11.5px}
+.opt b{color:var(--t100)}
+.opt span{font-size:12px;color:var(--t500);line-height:1.6}
+.tree{display:flex;flex-direction:column;gap:2px}
+.tree .tl{display:grid;grid-template-columns:1fr 24px 220px 64px;align-items:center;gap:8px;padding:7px 10px;border-radius:6px}
+.tree .tl:nth-child(odd){background:#0b0b0d}
+.tree .arrow{color:var(--t600);text-align:center}
+
+.toast{position:absolute;left:50%;bottom:28px;transform:translateX(-50%) translateY(20px);opacity:0;background:var(--t100);color:#000;padding:10px 18px;border-radius:10px;font-weight:600;font-size:13px;transition:.25s;z-index:20;pointer-events:none}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+.mocktag{position:fixed;top:12px;left:16px;font-size:11px;color:#ffffff59;letter-spacing:.1em}
+.mockbar{position:fixed;top:10px;right:16px;display:flex;gap:8px}
+.mockbar button{font-size:12px;padding:6px 10px;border-radius:7px;border:1px solid #ffffff22;color:#ffffffaa}
+.mockbar button:hover{border-color:#ffffff55;color:#fff}
+</style>
+</head>
+<body>
+<div class="mocktag">演示 MOCK · 示例数据 · 非最终界面</div>
+<div class="mockbar">
+  <button id="toggleNotes">隐藏设计说明</button>
+  <button id="simUpdate" style="display:none">模拟：Steam 刚更新了游戏</button>
+</div>
+
+<div id="win" style="position:relative">
+  <div class="titlebar">爱酱MOD管理器<div class="dots"><span>—</span><span>☐</span><span>✕</span></div></div>
+  <div class="body">
+    <aside class="side">
+      <div class="logo"><i></i>爱酱MOD管理器</div>
+      <div class="gsw">
+        <div class="label">当前游戏</div>
+        <button class="game on" data-game="cp"><div class="cover" style="background:#fcee0a">2077</div>
+          <div class="meta"><b>赛博朋克 2077</b><span>REDengine</span></div></button>
+        <button class="game" data-game="sk"><div class="cover" style="background:#d6d3d1">TES</div>
+          <div class="meta"><b>上古卷轴5 特别版</b><span>Creation Engine</span></div></button>
+      </div>
+      <div class="nav" id="nav"></div>
+      <div class="foot" id="sideFoot"></div>
+    </aside>
+
+    <main class="main">
+      <div class="header">
+        <div class="search">搜索 MOD…</div>
+        <div class="spacer"></div>
+        <button class="hbtn" id="importBtn">导入</button>
+        <button class="hbtn">管理中心</button>
+        <div class="hsep"></div>
+        <button class="hbtn primary" id="launchBtn">启动游戏</button>
+      </div>
+      <div class="health" id="health"></div>
+      <div class="tabs" id="tabs"></div>
+      <div class="content" id="content"></div>
+    </main>
+
+    <aside class="notes" id="notes"></aside>
+  </div>
+
+  <div class="mask" id="mask"><div class="dlg" id="dlg"></div></div>
+  <div class="toast" id="toast"></div>
+</div>
+
+<script>
+/* ───────── 数据（示例） ───────── */
+const CP = {
+  frameworks: [
+    {id:'cet', name:'Cyber Engine Tweaks', short:'CET', st:'ok', ver:'已安装', path:'bin/x64/plugins/cyber_engine_tweaks/', desc:'Lua 脚本 MOD 的运行环境，很多 MOD 的游戏内菜单靠它'},
+    {id:'red4ext', name:'RED4ext', short:'RED4ext', st:'ok', ver:'已安装', path:'red4ext/', desc:'原生插件（dll）加载器，ArchiveXL / TweakXL 都依赖它'},
+    {id:'redscript', name:'redscript', short:'redscript', st:'ok', ver:'已安装', path:'engine/ · r6/scripts/', desc:'.reds 脚本编译器，游戏启动时自动编译'},
+    {id:'archivexl', name:'ArchiveXL', short:'ArchiveXL', st:'missing', ver:'未安装', path:'red4ext/plugins/ArchiveXL/', desc:'新增服装、发型类 MOD 必需'},
+    {id:'tweakxl', name:'TweakXL', short:'TweakXL', st:'ok', ver:'已安装', path:'red4ext/plugins/TweakXL/', desc:'读取 r6/tweaks 下的数值修改'},
+    {id:'codeware', name:'Codeware', short:'Codeware', st:'ok', ver:'已安装', path:'red4ext/plugins/Codeware/', desc:'脚本扩展库，大量界面类 MOD 依赖'},
+  ],
+  mods: [
+    {n:'Appearance Menu Mod', f:'AMM 外观菜单', k:'plugin', p:'bin/x64/plugins/cyber_engine_tweaks/mods/AMM/', dep:['cet','codeware'], on:true, s:'412 MB'},
+    {n:'Virtual Car Dealer', f:'虚拟车行', k:'plugin', p:'r6/scripts/ · archive/pc/mod/', dep:['redscript','codeware'], on:true, s:'186 MB'},
+    {n:'Night City Neon Hair Pack', f:'霓虹发型合集', k:'mod', p:'archive/pc/mod/NeonHair.archive', dep:['archivexl'], on:true, s:'96 MB'},
+    {n:'V Body Texture HD', f:'V 高清身体贴图', k:'mod', p:'archive/pc/mod/#VBodyHD.archive', dep:[], on:true, s:'1.2 GB', conflict:true},
+    {n:'Smooth Skin Retexture', f:'平滑皮肤重制', k:'mod', p:'archive/pc/mod/SmoothSkin.archive', dep:[], on:true, s:'860 MB', conflict:true},
+    {n:'Better Loot Values', f:'战利品数值调整', k:'config', p:'r6/tweaks/BetterLoot.yaml', dep:['tweakxl'], on:true, s:'12 KB'},
+    {n:'Photo Mode Unlocker', f:'拍照模式解锁', k:'plugin', p:'r6/scripts/PhotoModeUnlock.reds', dep:['redscript'], on:false, s:'40 KB'},
+  ],
+  generated: [
+    {p:'r6/cache/final.redscripts', who:'redscript', what:'所有 .reds 脚本的编译结果，每次启动重新生成'},
+    {p:'bin/x64/plugins/cyber_engine_tweaks/mods/AppearanceMenuMod/db.sqlite3', who:'AMM', what:'你在游戏里存的外观、生成过的 NPC'},
+    {p:'bin/x64/plugins/cyber_engine_tweaks/mods/*/settings.json', who:'各 CET 脚本', what:'你在游戏内菜单里改的设置'},
+    {p:'red4ext/logs/', who:'RED4ext', what:'运行日志'},
+  ],
+  winner: 'VBodyHD'
+};
+
+const SK = {
+  gameVer:'1.7.104', skseVer:'2.3.1', simUpdated:false,
+  mods: [
+    {n:'SKSE64', f:'脚本扩展', k:'plugin', p:'skse64_loader.exe · Data/Scripts/', on:true, s:'4 MB', tag:'前置'},
+    {n:'Address Library for SKSE', f:'地址库', k:'plugin', p:'Data/SKSE/Plugins/', on:true, s:'18 MB', tag:'前置'},
+    {n:'Unofficial Skyrim SE Patch', f:'非官方补丁', k:'mod', p:'Data/ · 1 个插件 + BSA', on:false, s:'120 MB'},
+    {n:'SkyUI', f:'界面重做', k:'mod', p:'Data/ · 1 个插件 + BSA', on:true, s:'9 MB'},
+    {n:'RaceMenu', f:'捏脸扩展', k:'mod', p:'Data/ · 插件 + SKSE 插件', on:true, s:'64 MB'},
+    {n:'Immersive Armors', f:'沉浸式盔甲', k:'mod', p:'Data/ · 1 个插件 + BSA', on:true, s:'1.1 GB'},
+    {n:'Immersive Armors - USSEP Patch', f:'沉浸式盔甲 × 非官方补丁 兼容', k:'mod', p:'Data/ · 1 个插件', on:true, s:'1 MB'},
+    {n:'Skyrim 2020 Textures', f:'4K 材质重制', k:'mod', p:'Data/textures/ · 松散文件', on:true, s:'8.6 GB', fomod:true},
+  ],
+  plugins: [
+    {f:'Skyrim.esm', k:'esm', m:[], base:true},
+    {f:'Update.esm', k:'esm', m:['Skyrim.esm'], base:true},
+    {f:'Dawnguard.esm', k:'esm', m:['Skyrim.esm','Update.esm'], base:true},
+    {f:'HearthFires.esm', k:'esm', m:['Skyrim.esm','Update.esm'], base:true},
+    {f:'Dragonborn.esm', k:'esm', m:['Skyrim.esm','Update.esm'], base:true},
+    {f:'Immersive Armors - USSEP Patch.esp', k:'esp', m:['Immersive Armors.esp','Unofficial Skyrim Special Edition Patch.esp']},
+    {f:'SkyUI_SE.esp', k:'esp', m:['Skyrim.esm']},
+    {f:'RaceMenu.esp', k:'esp', m:['Skyrim.esm']},
+    {f:'Immersive Armors.esp', k:'esp', m:['Skyrim.esm','Update.esm','Dawnguard.esm']},
+    {f:'AddItemMenuSE.esp', k:'esl', m:['Skyrim.esm']},
+  ],
+  ussepOn:false,
+  generated: [
+    {p:'Data/meshes/actors/character/behaviors/', who:'Nemesis / Pandora', what:'动作 MOD 合并后的行为文件，装卸动作 MOD 后要重新生成'},
+    {p:'Data/meshes/actors/character/character assets/', who:'BodySlide', what:'按你选的身形批量生成的身体与服装模型'},
+    {p:'Data/SKSE/Plugins/*.ini · *.json', who:'各 SKSE 插件', what:'插件自己写的设置'},
+    {p:'%LOCALAPPDATA%/Skyrim Special Edition/plugins.txt', who:'本工具', what:'插件启用与顺序，按方案分别保存'},
+  ],
+};
+
+/* ───────── 状态 ───────── */
+let game = 'cp', tab = 'mods';
+const $ = s => document.querySelector(s);
+const KIND = {mod:['MOD','k-mod'], plugin:['插件','k-plugin'], config:['配置','k-config']};
+const fwName = id => CP.frameworks.find(f=>f.id===id).short;
+const fwMissing = id => CP.frameworks.find(f=>f.id===id).st!=='ok';
+
+function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2200)}
+
+/* ───────── 插件顺序计算 ───────── */
+function activePlugins(){
+  const list = SK.plugins.slice();
+  return list.filter(p => p.f!=='Unofficial Skyrim Special Edition Patch.esp' || SK.ussepOn);
+}
+function pluginIssues(){
+  const act = activePlugins(), names = act.map(p=>p.f), out = {};
+  act.forEach((p,i)=>{
+    const missing = p.m.filter(m=>!names.includes(m));
+    const late = p.m.filter(m=>names.includes(m) && names.indexOf(m)>i);
+    if(missing.length) out[p.f]={type:'missing',list:missing};
+    else if(late.length) out[p.f]={type:'order',list:late};
+  });
+  return out;
+}
+function autoSort(){
+  // 稳定拓扑排序：ESM 在前，前置在依赖者之前，其余保持原相对顺序
+  const act = SK.plugins.slice(), done=[], seen=new Set();
+  const byName = Object.fromEntries(act.map(p=>[p.f,p]));
+  const visit = p => { if(seen.has(p.f))return; seen.add(p.f); p.m.forEach(m=>byName[m]&&visit(byName[m])); done.push(p); };
+  act.filter(p=>p.k==='esm').forEach(visit);
+  act.filter(p=>p.k!=='esm').forEach(visit);
+  const before = SK.plugins.map(p=>p.f);
+  SK.plugins = done;
+  return done.filter((p,i)=>before[i]!==p.f).map(p=>p.f);
+}
+
+/* ───────── 侧边栏 / 体检条 / 标签 ───────── */
+function renderSide(){
+  const issues = game==='cp' ? CP.frameworks.filter(f=>f.st!=='ok').length : Object.keys(pluginIssues()).length;
+  const mods = game==='cp'?CP.mods:SK.mods, on = mods.filter(m=>m.on).length;
+  const items = game==='cp'
+    ? [['mods','全部 MOD',mods.length],['fw','前置框架',issues?`!${issues}`:''],['order','加载顺序', '!1o'],['gen','游戏生成的文件',CP.generated.length]]
+    : [['mods','全部 MOD',mods.length],['order','插件顺序',issues?`!${issues}`:''],['fw','SKSE 与前置',SK.simUpdated?'!1':''],['gen','工具生成的文件',SK.generated.length]];
+  $('#nav').innerHTML = '<div class="navlabel">库</div>' + items.map(([id,t,c])=>{
+    let badge = '';
+    if(typeof c==='string' && c.startsWith('!')){badge=`<span class="warn ${c.endsWith('o')?'o':''}">${c.replace(/[!o]/g,'')}</span>`}
+    else if(c!=='') badge=`<span class="cnt">${c}</span>`;
+    return `<button class="navitem ${tab===id?'on':''}" data-tab="${id}"><span>${t}</span>${badge}</button>`;
+  }).join('');
+  $('#sideFoot').innerHTML = `已启用 ${on} / ${mods.length} 个<br>当前方案：默认方案`;
+  document.querySelectorAll('.navitem').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;render()});
+}
+
+function renderHealth(){
+  let cards;
+  if(game==='cp'){
+    const miss = CP.frameworks.filter(f=>f.st!=='ok');
+    const needing = CP.mods.filter(m=>m.on && m.dep.some(fwMissing));
+    cards = [
+      miss.length
+        ? {c:'bad', t:`缺少前置：${miss.map(f=>f.short).join('、')}`, s:`${needing.map(m=>m.f).join('、')} 需要它，不装进游戏会报错`, a:['去下载','fw']}
+        : {c:'ok', t:'前置框架齐全', s:'所有已启用 MOD 需要的框架都在'},
+      {c:'mid', t:'2 个 MOD 冲突', s:'V 的身体贴图 · 目前生效：V 高清身体贴图', a:['选一个','order']},
+      {c:'ok', t:'生成文件已单独保管', s:'编译缓存、AMM 存档不会被当成冲突或误删', a:['查看','gen',true]},
+    ];
+  } else {
+    const iss = pluginIssues(), n = Object.keys(iss).length;
+    const missing = Object.values(iss).some(v=>v.type==='missing');
+    cards = [
+      SK.simUpdated
+        ? {c:'bad', t:'SKSE 版本不匹配', s:`游戏 1.7.105 · SKSE ${SK.skseVer}（只支持 ${SK.gameVer}）`, a:['怎么办','fw']}
+        : {c:'ok', t:`SKSE ${SK.skseVer} · 游戏 ${SK.gameVer}`, s:'版本匹配，将通过 SKSE 启动'},
+      n
+        ? {c:'bad', t: missing?'缺前置，进游戏会闪退':'插件顺序有问题', s:`${n} 个插件需要处理`, a:['一键修好','fixall']}
+        : {c:'ok', t:'插件顺序正常', s:'前置齐全，顺序正确'},
+      {c:'mid', t:'游戏目录多占 9.9 GB', s:'复制安装会多占一份空间（MOD 库保持独立）', a:['了解','gen',true]},
+    ];
+  }
+  const col = {ok:'var(--green)',mid:'var(--orange)',bad:'var(--red)'};
+  $('#health').innerHTML = cards.map(c=>`<div class="hc ${c.c}"><i class="dot" style="background:${col[c.c]}"></i>
+    <div class="tx"><b>${c.t}</b><span>${c.s}</span></div>
+    ${c.a?`<button class="fix ${c.a[2]?'ghost':''}" data-act="${c.a[1]}">${c.a[0]}</button>`:''}</div>`).join('');
+  document.querySelectorAll('.hc .fix').forEach(b=>b.onclick=()=>{
+    const a=b.dataset.act;
+    if(a==='fixall'){fixAll();return}
+    tab=a;render();
+  });
+}
+
+function renderTabs(){
+  const t = game==='cp'
+    ? [['mods','MOD 列表'],['fw','前置框架'],['order','加载顺序'],['gen','游戏生成的文件']]
+    : [['mods','MOD 列表'],['order','插件顺序'],['fw','SKSE 与前置'],['gen','工具生成的文件']];
+  $('#tabs').innerHTML = t.map(([id,n])=>`<button class="tab ${tab===id?'on':''}" data-tab="${id}">${n}</button>`).join('');
+  document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;render()});
+}
+
+/* ───────── 2077 视图 ───────── */
+function cpMods(){
+  const rows = CP.mods.map((m,i)=>{
+    const deps = m.dep.map(d=>`<span class="chip ${fwMissing(d)?'bad':'ok'}">${fwMissing(d)?'缺 ':''}${fwName(d)}</span>`).join('') || '<span class="chip">无需前置</span>';
+    return `<div class="tr ${m.on?'':'off'}" style="grid-template-columns:44px minmax(0,1.2fr) 56px minmax(0,1.6fr) minmax(0,1fr) 70px">
+      <button class="sw ${m.on?'on':''}" data-i="${i}"></button>
+      <div class="name"><b>${m.f}</b><span>${m.n}</span></div>
+      <span class="kind ${KIND[m.k][1]}">${KIND[m.k][0]}</span>
+      <span class="mono path" title="${m.p}">${m.p}</span>
+      <div class="chips">${deps}${m.conflict?'<span class="chip mid">冲突</span>':''}</div>
+      <span class="size">${m.s}</span></div>`;
+  }).join('');
+  return `<div class="table"><div class="tr head" style="grid-template-columns:44px minmax(0,1.2fr) 56px minmax(0,1.6fr) minmax(0,1fr) 70px">
+    <span></span><span>名称</span><span>类型</span><span>装到游戏里的位置</span><span>需要的前置</span><span style="text-align:right">大小</span></div>${rows}</div>`;
+}
+function cpFw(){
+  const need = id => CP.mods.filter(m=>m.dep.includes(id)).length;
+  return `<div class="sec-title"><h3>前置框架</h3><span>很多 MOD 本身不能单独工作，要先装这些</span></div>
+  <div class="grid">${CP.frameworks.map(f=>`<div class="card ${f.st==='missing'?'bad':''}">
+    <div class="top"><b>${f.name}</b><span class="status ${f.st==='ok'?'ok':'bad'}">${f.ver}</span></div>
+    <p>${f.desc}</p>
+    <div class="row"><span>被 ${need(f.id)} 个 MOD 需要</span><span class="mono" style="color:var(--t600)">${f.path}</span></div>
+    ${f.st==='missing'?`<div style="display:flex;gap:8px;margin-top:4px"><button class="fix" data-fw="${f.id}">去 N 网下载</button><button class="fix ghost" data-fwimp="${f.id}">已下载，导入</button></div>`:''}
+  </div>`).join('')}</div>
+  <div class="callout" style="margin-top:14px"><b>游戏更新后：</b>RED4ext、CET 这类框架和游戏版本绑定。检测到游戏 exe 版本变化时，在这里标橙「可能需要更新」，而不是等玩家进游戏才报错。</div>`;
+}
+function cpOrder(){
+  const opts = [
+    {id:'VBodyHD', f:'#VBodyHD.archive', m:'V 高清身体贴图'},
+    {id:'SmoothSkin', f:'SmoothSkin.archive', m:'平滑皮肤重制'},
+  ];
+  const others = ['NeonHair.archive'];
+  const winF = opts.find(o=>o.id===CP.winner).f, loseF = opts.find(o=>o.id!==CP.winner).f;
+  const alpha = [...opts.map(o=>o.f), ...others].sort();
+  const isDefault = alpha.indexOf(winF) < alpha.indexOf(loseF);
+  return `<div class="callout"><b>2077 的规则：</b>archive 按文件名排序加载，<b>先加载的生效</b>。玩家不用懂这个——只要在下面选「用哪个」，管理器去写顺序。</div>
+  <div class="cgroup"><div class="ch"><b>V 的身体贴图</b><span>两个 MOD 都改了这 14 个资源 · 只能有一个生效</span></div>
+    ${opts.map(o=>`<div class="copt ${CP.winner===o.id?'on':''}" data-win="${o.id}"><i class="radio"></i>
+      <div class="name"><b>${o.m}</b><span class="mono">${o.f}</span></div>
+      ${CP.winner===o.id?'<span class="win">生效中</span>':'<span class="lose">被盖住</span>'}</div>`).join('')}
+  </div>
+  <div class="sec-title" style="margin-top:18px"><h3>管理器替你写的顺序</h3><span>${isDefault?'按文件名默认就是这个顺序，不需要写文件':'和文件名默认顺序不同，所以要写'}</span></div>
+  <pre class="file">${isDefault
+    ? '<span class="c"># archive/pc/mod/modlist.txt 不需要存在——默认顺序已经让你选的那个生效</span>'
+    : `<span class="c"># archive/pc/mod/modlist.txt（由管理器生成，按方案切换）</span>\n<span class="hl">${winF}</span>\n${loseF}\n<span class="c"># 未列出的 archive 排在后面，按文件名顺序加载</span>`}</pre>
+  <div class="callout" style="margin-top:14px">不去改 MOD 的文件名：改名会让 MOD 库和游戏目录对不上，下次更新 MOD 又被打回去。</div>`;
+}
+function cpGen(){
+  return `<div class="callout"><b>这些文件是游戏或框架自己写进去的，不属于任何 MOD 的原始内容。</b>管理器把它们单独登记：不报「文件被外部修改」，禁用 MOD 时也不删——比如 AMM 里存的外观，关掉再打开 AMM 还在。</div>
+  <div class="table"><div class="tr head" style="grid-template-columns:1.6fr 120px 1.4fr"><span>位置</span><span>谁写的</span><span>是什么</span></div>
+  ${CP.generated.map(g=>`<div class="tr" style="grid-template-columns:1.6fr 120px 1.4fr"><span class="mono path">${g.p}</span><span>${g.who}</span><span style="color:var(--t400)">${g.what}</span></div>`).join('')}</div>`;
+}
+
+/* ───────── 老滚5 视图 ───────── */
+function skMods(){
+  const rows = SK.mods.map((m,i)=>`<div class="tr ${m.on?'':'off'}" style="grid-template-columns:44px minmax(0,1.5fr) 56px minmax(0,1.4fr) 140px 70px">
+    <button class="sw ${m.on?'on':''}" data-sk="${i}"></button>
+    <div class="name"><b>${m.f}</b><span>${m.n}</span></div>
+    <span class="kind ${KIND[m.k][1]}">${KIND[m.k][0]}</span>
+    <span class="mono path" title="${m.p}">${m.p}</span>
+    <div class="chips">${m.tag?`<span class="chip ok">${m.tag}</span>`:''}${m.fomod?'<span class="chip">装时选过选项</span>':''}${m.n==='Unofficial Skyrim SE Patch'&&!m.on?'<span class="chip bad">被其他 MOD 需要</span>':''}</div>
+    <span class="size">${m.s}</span></div>`).join('');
+  return `<div class="table"><div class="tr head" style="grid-template-columns:44px minmax(0,1.5fr) 56px minmax(0,1.4fr) 140px 70px">
+    <span></span><span>名称</span><span>类型</span><span>装到游戏里的位置</span><span>标记</span><span style="text-align:right">大小</span></div>${rows}</div>
+  <div class="callout" style="margin-top:14px">点顶部「导入」可以看带安装选项（FOMOD）的 MOD 怎么装。</div>`;
+}
+function skOrder(){
+  const act = activePlugins(), iss = pluginIssues();
+  const full = act.filter(p=>p.k!=='esl').length, light = act.filter(p=>p.k==='esl').length;
+  let fi=0, li=0;
+  const rows = act.map(p=>{
+    const idx = p.k==='esl' ? `FE:${(li++).toString(16).toUpperCase().padStart(3,'0')}` : (fi++).toString(16).toUpperCase().padStart(2,'0');
+    const is = iss[p.f];
+    let st = '<span class="status ok">正常</span>';
+    if(is?.type==='missing') st = `<button class="fix" data-enable="1">启用前置</button>`;
+    else if(is?.type==='order') st = `<span class="status bad">排在前置前面</span>`;
+    const masters = p.m.length ? p.m.map(m=>{
+      const bad = is?.list.includes(m);
+      return `<span class="chip ${bad?'bad':''}">${bad&&is.type==='missing'?'缺 ':''}${m.replace('Unofficial Skyrim Special Edition Patch.esp','非官方补丁.esp')}</span>`;
+    }).join('') : '<span class="chip">无</span>';
+    return `<div class="tr ${is?'err':''} ${SK._moved?.includes(p.f)?'moved':''}"><span class="idx">${idx}</span>
+      <span class="kind k-${p.k}">${p.k.toUpperCase()}</span>
+      <div class="name"><b>${p.f}</b><span>${p.base?'游戏本体':p.k==='esl'?'轻量插件，不占 254 个名额':''}</span></div>
+      <div class="chips">${masters}</div>${st}</div>`;
+  }).join('');
+  SK._moved = null;
+  const n = Object.keys(iss).length;
+  return `<div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
+    <button class="hbtn primary" id="sortBtn">一键整理顺序</button>
+    <span style="color:var(--t500);font-size:12px">前置排在依赖它的插件前面，主文件（ESM）排最前</span>
+    <div class="loc"><span>完整插件 <b>${full}</b> / 254<span class="bar"><i style="width:${full/254*100}%"></i></span></span>
+      <span>轻量插件 <b>${light}</b> / 4096</span></div></div>
+  ${n?`<div class="callout warn"><b>${n} 个插件会导致问题。</b>缺前置 = 一进游戏就闪退；顺序反了 = 改动不生效或出怪问题。</div>`:''}
+  <div class="table lo"><div class="tr head"><span>序号</span><span>类型</span><span>插件</span><span>依赖（前置）</span><span>状态</span></div>${rows}</div>
+  <div class="callout" style="margin-top:14px">每个方案保存自己的插件列表和顺序，切换方案时一起换，写到游戏读取的 <span class="mono">plugins.txt</span>。</div>`;
+}
+function skFw(){
+  const bad = SK.simUpdated;
+  return `<div class="grid" style="grid-template-columns:1.3fr 1fr">
+    <div class="card ${bad?'bad':''}"><div class="top"><b>SKSE 脚本扩展</b><span class="status ${bad?'bad':'ok'}">${bad?'版本不匹配':'可用'}</span></div>
+      <div class="row"><span>游戏版本</span><span class="mono">${bad?'1.7.105':SK.gameVer}</span></div>
+      <div class="row"><span>SKSE 版本</span><span class="mono">${SK.skseVer}（支持 ${SK.gameVer}）</span></div>
+      <div class="row"><span>启动方式</span><span>${bad?'原版启动':'通过 skse64_loader.exe'}</span></div>
+      ${bad?`<p style="color:#fca5a5;margin-top:6px">Steam 刚把游戏更新了，SKSE 作者通常几天内跟进。在那之前依赖 SKSE 的 MOD（RaceMenu、SkyUI 等）不能用。</p>
+      <div style="display:flex;gap:8px"><button class="fix" id="skseDl">去下载新版 SKSE</button><button class="fix ghost" id="vanilla">先不用 SKSE 玩</button></div>`
+      :`<p>每次启动前比对游戏 exe 和 SKSE 版本；不匹配就提前拦下，不让玩家进游戏后才发现 MOD 全失效。</p>`}
+    </div>
+    <div class="card"><div class="top"><b>依赖 SKSE 的 MOD</b><span class="status ok">3 个</span></div>
+      <p>RaceMenu、SkyUI、Address Library</p>
+      <p>SKSE 插件（Data/SKSE/Plugins/*.dll）同样和游戏版本绑定，游戏更新后统一标橙提示。</p></div>
+  </div>
+  <div class="callout" style="margin-top:14px">右上角「模拟：Steam 刚更新了游戏」可以切换看版本不匹配的样子。</div>`;
+}
+function skGen(){
+  return `<div class="callout"><b>工具生成的文件：</b>Nemesis、BodySlide 这类工具会根据你装的 MOD 往 Data 里生成大量文件。管理器把它们放进「生成文件」区单独管理：不算冲突、不跟着某个 MOD 删除；装卸相关 MOD 后提示「需要重新生成」。</div>
+  <div class="table"><div class="tr head" style="grid-template-columns:1.7fr 140px 1.4fr"><span>位置</span><span>谁写的</span><span>是什么</span></div>
+  ${SK.generated.map(g=>`<div class="tr" style="grid-template-columns:1.7fr 140px 1.4fr"><span class="mono path">${g.p}</span><span>${g.who}</span><span style="color:var(--t400)">${g.what}</span></div>`).join('')}</div>
+  <div class="callout" style="margin-top:14px"><b>空间：</b>老滚整合包常见上百 GB。复制安装 = MOD 库一份 + 游戏目录一份。是否给老滚单独开放「省空间模式」<span class="tagline t-tbd">待定</span>，需要你拍板。</div>`;
+}
+
+/* ───────── 设计说明 ───────── */
+const NOTES = {
+  cp:{
+    mods:['MOD 列表','一个列表看清每个 MOD 装到哪、需要什么',`
+      <p>2077 的 MOD 压缩包基本都按「游戏根目录」打包（里面就是 archive/、r6/、bin/…），所以安装 = 保留目录结构放进游戏根目录。</p>
+      <h4>怎么分类型</h4><ul><li><b>MOD</b>：archive/pc/mod 里的 .archive（模型、贴图）</li><li><b>插件</b>：CET 的 Lua、.reds 脚本、red4ext 的 dll</li><li><b>配置</b>：r6/tweaks 的 .yaml、.xl</li></ul>
+      <h4>和现有代码的关系</h4><ul><li><span class="tagline t-reuse">复用</span>MOD/插件/配置三分类、按方案部署、事务回滚</li><li><span class="tagline t-new">新增</span>EngineType.REDengine + EngineProfile（BinaryModExtensions = .archive）</li><li><span class="tagline t-new">新增</span>前置依赖识别（从目录特征判断，如 r6/tweaks → TweakXL）</li></ul>`],
+    fw:['前置框架','缺什么直接说，并给出下一步',`
+      <p>CET、RED4ext、redscript、ArchiveXL、TweakXL、Codeware 是大部分 MOD 的地基，等同于 UE 这边的 UE4SS。</p>
+      <h4>傻瓜式处理</h4><ul><li>不是只提示「缺依赖」，而是告诉玩家「哪几个 MOD 因此用不了」+ 下载按钮</li><li>多个 MOD 各带一份框架时只装一份</li></ul>
+      <h4>和现有代码的关系</h4><ul><li><span class="tagline t-reuse">复用</span>SharedComponentRules（共享组件只装一份）</li><li><span class="tagline t-new">新增</span>一份 2077 框架清单 + 「游戏更新 → 框架可能失效」提示</li></ul>`],
+    order:['加载顺序','玩家只选「用哪个」，顺序管理器来写',`
+      <p>两个 .archive 改了同一个资源（比如 V 的身体贴图）时，只有先加载的生效。默认按文件名排序。</p>
+      <p>游戏支持 archive/pc/mod/modlist.txt 指定顺序。管理器在玩家选择与默认顺序不同时才写这个文件，回到默认就删掉。</p>
+      <h4>和现有代码的关系</h4><ul><li><span class="tagline t-reuse">复用</span>冲突面板「只保留 X」的交互</li><li><span class="tagline t-new">新增</span>读 .archive 的资源哈希表做冲突检测（第一版可先按文件路径）</li><li><span class="tagline t-new">新增</span>modlist.txt 按方案生成</li></ul>
+      <h4>暂不做</h4><ul><li>官方 REDmod（需要额外跑 redMod deploy），第一版只识别并提示</li></ul>`],
+    gen:['游戏生成的文件','不把游戏自己写的东西当成冲突',`
+      <p>这是 2077 最容易踩的坑：CET 脚本把设置和存档写进<b>自己的 MOD 目录</b>，redscript 每次启动重写编译缓存。</p>
+      <p>不处理的话，每次禁用 MOD 都会弹「文件被外部修改」，或者把玩家存的 AMM 外观一起删掉。</p>
+      <h4>和现有代码的关系</h4><ul><li><span class="tagline t-reuse">复用</span>OverwriteStore（生成物登记）</li><li><span class="tagline t-new">新增</span>按引擎配置的「生成物路径规则」</li></ul>`],
+  },
+  sk:{
+    mods:['MOD 列表','文件这一层和其他游戏一样',`
+      <p>老滚5 有<b>两层</b>：文件层（Data 里的贴图、模型、BSA）和插件层（.esp/.esm/.esl 决定游戏数据）。MOD 列表管文件层，和现在一样。</p>
+      <h4>和现有代码的关系</h4><ul><li><span class="tagline t-reuse">复用</span>导入、部署、冲突面板（文件层）</li><li><span class="tagline t-new">新增</span>压缩包根目录识别：有的带 Data/ 有的不带，有的多套一层</li><li><span class="tagline t-new">新增</span>FOMOD 安装向导（点「导入」看演示）</li></ul>`],
+    order:['插件顺序','防闪退是第一优先级',`
+      <p>插件里写着它依赖哪些前置（masters）。前置没启用 → 启动就闪退；前置排在后面 → 改动不生效。</p>
+      <h4>傻瓜式处理</h4><ul><li>缺前置：直接给「启用前置」按钮（前置 MOD 已在库里时）</li><li>顺序错：「一键整理顺序」，规则只有两条：ESM 在前、前置在前</li><li>名额：完整插件上限 254，轻量插件另算</li></ul>
+      <h4>和现有代码的关系</h4><ul><li><span class="tagline t-new">新增</span>Core 纯函数：解析插件文件头拿 masters 和 ESL 标志、拓扑排序</li><li><span class="tagline t-new">新增</span>plugins.txt 读写，跟方案走</li></ul>
+      <h4>以后再说</h4><ul><li>LOOT 级别的智能排序（要先确认规则库的许可证）</li></ul>`],
+    fw:['SKSE 与前置','游戏一更新就提前拦下',`
+      <p>SKSE 和游戏 exe 版本严格绑定。目前 Steam 版 1.7.104 对应 SKSE 2.3.1；Steam 一更新，SKSE 和所有 SKSE 插件就失效，要等作者跟进。</p>
+      <h4>傻瓜式处理</h4><ul><li>启动按钮自动走 skse64_loader.exe</li><li>版本不匹配时启动前就说清楚，并给「先不用 SKSE 玩」的退路</li></ul>
+      <h4>和现有代码的关系</h4><ul><li><span class="tagline t-reuse">复用</span>LaunchOrchestrator（启动流程）</li><li><span class="tagline t-new">新增</span>exe 版本读取 + SKSE 版本对照</li></ul>`],
+    gen:['工具生成的文件','和 2077 是同一类问题',`
+      <p>Nemesis/Pandora、BodySlide 等工具的输出不属于任何 MOD，归入生成文件区单独管理。</p>
+      <h4>需要你拍板</h4><ul><li><span class="tagline t-tbd">待定</span>老滚整合包体量大，复制安装多占一倍空间。老滚的游戏本身几乎不会就地改 MOD 文件，「省空间模式」的风险比 8 月下线时评估的要小，可以考虑只对老滚开放。</li></ul>
+      <h4>和现有代码的关系</h4><ul><li><span class="tagline t-reuse">复用</span>OverwriteStore</li><li><span class="tagline t-reuse">保留着</span>HardLinkBackend 类和测试都还在，只是没注册</li></ul>`],
+  }
+};
+function renderNotes(){
+  const [t,s,b] = NOTES[game][tab];
+  $('#notes').innerHTML = `<div class="nt"><h2>设计说明 · ${t}</h2></div><div class="sub">${s}</div>${b}`;
+}
+
+/* ───────── 主渲染 ───────── */
+function render(){
+  document.querySelectorAll('.game').forEach(g=>g.classList.toggle('on',g.dataset.game===game));
+  $('#launchBtn').textContent = game==='sk' ? (SK.simUpdated?'启动游戏（原版）':'通过 SKSE 启动') : '启动游戏';
+  $('#simUpdate').style.display = game==='sk' ? '' : 'none';
+  $('#simUpdate').textContent = SK.simUpdated ? '还原：版本匹配' : '模拟：Steam 刚更新了游戏';
+  renderSide(); renderHealth(); renderTabs(); renderNotes();
+  const view = {cp:{mods:cpMods,fw:cpFw,order:cpOrder,gen:cpGen}, sk:{mods:skMods,order:skOrder,fw:skFw,gen:skGen}}[game][tab];
+  $('#content').innerHTML = view();
+  bind();
+}
+function bind(){
+  document.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>{const m=CP.mods[b.dataset.i];m.on=!m.on;toast(`${m.on?'已启用':'已禁用'}：${m.f}`);render()});
+  document.querySelectorAll('[data-sk]').forEach(b=>b.onclick=()=>{
+    const m=SK.mods[b.dataset.sk];m.on=!m.on;
+    if(m.n==='Unofficial Skyrim SE Patch'){SK.ussepOn=m.on;if(m.on&&!SK.plugins.some(p=>p.f.startsWith('Unofficial')))SK.plugins.splice(5,0,{f:'Unofficial Skyrim Special Edition Patch.esp',k:'esp',m:['Skyrim.esm','Update.esm','Dawnguard.esm','HearthFires.esm','Dragonborn.esm']})}
+    toast(`${m.on?'已启用':'已禁用'}：${m.f}`);render()});
+  document.querySelectorAll('[data-win]').forEach(b=>b.onclick=()=>{CP.winner=b.dataset.win;toast('已切换生效的 MOD，重新部署完成');render()});
+  document.querySelectorAll('[data-fw]').forEach(b=>b.onclick=()=>toast('（演示）打开 ArchiveXL 的 N 网页面'));
+  document.querySelectorAll('[data-fwimp]').forEach(b=>b.onclick=()=>{CP.frameworks.find(f=>f.id===b.dataset.fwimp).st='ok';CP.frameworks.find(f=>f.id===b.dataset.fwimp).ver='已安装';toast('ArchiveXL 已安装，霓虹发型合集可以用了');render()});
+  document.querySelectorAll('[data-enable]').forEach(b=>b.onclick=enableUssep);
+  const sb=$('#sortBtn'); if(sb) sb.onclick=()=>{const mv=autoSort();SK._moved=mv;toast(mv.length?`已整理，调整了 ${mv.length} 个插件的位置`:'顺序已经是对的');render()};
+  const v=$('#vanilla'); if(v) v.onclick=()=>toast('这次以原版启动，依赖 SKSE 的 MOD 暂时不生效');
+  const d=$('#skseDl'); if(d) d.onclick=()=>toast('（演示）打开 SKSE 官方下载页');
+}
+function enableUssep(){
+  const m = SK.mods.find(x=>x.n==='Unofficial Skyrim SE Patch'); m.on=true; SK.ussepOn=true;
+  if(!SK.plugins.some(p=>p.f.startsWith('Unofficial')))
+    SK.plugins.push({f:'Unofficial Skyrim Special Edition Patch.esp',k:'esp',m:['Skyrim.esm','Update.esm','Dawnguard.esm','HearthFires.esm','Dragonborn.esm']});
+  toast('已启用前置：非官方补丁');render();
+}
+function fixAll(){
+  const iss = pluginIssues();
+  if(Object.values(iss).some(v=>v.type==='missing')) { const m=SK.mods.find(x=>x.n==='Unofficial Skyrim SE Patch'); m.on=true; SK.ussepOn=true;
+    if(!SK.plugins.some(p=>p.f.startsWith('Unofficial'))) SK.plugins.push({f:'Unofficial Skyrim Special Edition Patch.esp',k:'esp',m:['Skyrim.esm','Update.esm','Dawnguard.esm','HearthFires.esm','Dragonborn.esm']}); }
+  SK._moved = autoSort(); tab='order'; toast('已启用缺少的前置并整理好顺序'); render();
+}
+
+/* ───────── 导入弹窗 ───────── */
+let fom = {step:0, body:'cbbe', res:'2k'};
+function openImport(){
+  $('#mask').classList.add('show');
+  if(game==='cp') cpImport(); else skFomod();
+}
+function closeDlg(){$('#mask').classList.remove('show')}
+function cpImport(){
+  const rows = [
+    ['archive/pc/mod/HoloJacket.archive','archive/pc/mod/','MOD','k-mod'],
+    ['archive/pc/mod/HoloJacket.xl','archive/pc/mod/','配置','k-config'],
+    ['r6/tweaks/HoloJacket.yaml','r6/tweaks/','配置','k-config'],
+    ['r6/scripts/HoloJacket/Store.reds','r6/scripts/','插件','k-plugin'],
+  ];
+  $('#dlg').innerHTML = `<div class="dh"><h3>导入：Holo Jacket（全息夹克）.zip</h3><p>识别为「游戏根目录」结构，原样放进游戏目录</p></div>
+  <div class="db"><div class="tree">${rows.map(r=>`<div class="tl"><span class="mono">${r[0]}</span><span class="arrow">→</span><span class="mono path">${r[1]}</span><span class="kind ${r[3]}">${r[2]}</span></div>`).join('')}</div>
+  <div class="callout" style="margin-top:14px"><b>需要的前置：</b><span class="chip ${fwMissing('archivexl')?'bad':'ok'}">${fwMissing('archivexl')?'缺 ':''}ArchiveXL</span> <span class="chip ok">TweakXL</span> <span class="chip ok">redscript</span><br>
+  ${fwMissing('archivexl')?'可以先导入，启用时会提醒你补上 ArchiveXL。':'前置都在，导入后可以直接启用。'}<br>依据：有 .xl 文件 → 需要 ArchiveXL；有 r6/tweaks → 需要 TweakXL。</div></div>
+  <div class="df"><span class="hint">导入到 MOD 库，不会直接改游戏目录</span><button class="hbtn" id="dc">取消</button><button class="hbtn primary" id="dok">导入</button></div>`;
+  $('#dc').onclick=closeDlg; $('#dok').onclick=()=>{CP.mods.push({n:'Holo Jacket',f:'全息夹克',k:'mod',p:'archive/pc/mod/HoloJacket.archive',dep:['archivexl','tweakxl','redscript'],on:false,s:'38 MB'});closeDlg();tab='mods';toast('已导入：全息夹克');render()};
+}
+function skFomod(){
+  const steps = [
+    {t:'选身体类型', d:'这个 MOD 为不同身体模型准备了不同的文件，选你正在用的', key:'body', o:[['cbbe','CBBE','最常用的女性身体模型'],['unp','UNP','另一套主流身体模型，和 CBBE 不通用']]},
+    {t:'选贴图分辨率', d:'分辨率越高越清楚，也越吃显存', key:'res', o:[['2k','2K','8 GB 以下显存推荐 · 占 3.1 GB'],['4k','4K','12 GB 以上显存 · 占 8.6 GB']]},
+  ];
+  if(fom.step<2){
+    const s = steps[fom.step];
+    $('#dlg').innerHTML = `<div class="dh"><h3>安装 Skyrim 2020 Textures（4K 材质重制）</h3><p>这个 MOD 带安装选项，第 ${fom.step+1} 步 / 共 2 步</p>
+      <div class="steps"><i class="on"></i><i class="${fom.step>0?'on':''}"></i><i></i></div></div>
+      <div class="db"><div class="sec-title"><h3>${s.t}</h3><span>${s.d}</span></div>
+      <div class="opts">${s.o.map(([id,n,dd])=>`<button class="opt ${fom[s.key]===id?'on':''}" data-o="${id}"><div class="ph">MOD 作者提供的预览图</div><b>${n}</b><span>${dd}</span></button>`).join('')}</div></div>
+      <div class="df"><span class="hint">选项来自 MOD 自带的 fomod/ModuleConfig.xml</span><button class="hbtn" id="dc">${fom.step?'上一步':'取消'}</button><button class="hbtn primary" id="dok">下一步</button></div>`;
+    document.querySelectorAll('[data-o]').forEach(b=>b.onclick=()=>{fom[s.key]=b.dataset.o;skFomod()});
+    $('#dc').onclick=()=>{if(fom.step){fom.step--;skFomod()}else closeDlg()};
+    $('#dok').onclick=()=>{fom.step++;skFomod()};
+  } else {
+    $('#dlg').innerHTML = `<div class="dh"><h3>确认安装</h3><p>你的选择会记下来，以后更新这个 MOD 时自动沿用</p><div class="steps"><i class="on"></i><i class="on"></i><i class="on"></i></div></div>
+      <div class="db"><div class="tree">
+        <div class="tl"><span>身体类型</span><span></span><span>${fom.body.toUpperCase()}</span><span></span></div>
+        <div class="tl"><span>贴图分辨率</span><span></span><span>${fom.res.toUpperCase()}</span><span></span></div>
+        <div class="tl"><span class="mono">textures/ · 2,148 个文件</span><span class="arrow">→</span><span class="mono path">Data/textures/</span><span class="kind k-mod">MOD</span></div>
+        <div class="tl"><span class="mono">meshes/ · 312 个文件</span><span class="arrow">→</span><span class="mono path">Data/meshes/</span><span class="kind k-mod">MOD</span></div>
+      </div><div class="callout" style="margin-top:14px">不带插件文件，只是贴图替换，不影响插件顺序。</div></div>
+      <div class="df"><span class="hint">占用 ${fom.res==='4k'?'8.6':'3.1'} GB</span><button class="hbtn" id="dc">上一步</button><button class="hbtn primary" id="dok">安装</button></div>`;
+    $('#dc').onclick=()=>{fom.step--;skFomod()};
+    $('#dok').onclick=()=>{fom.step=0;closeDlg();toast('已安装：4K 材质重制');};
+  }
+}
+
+/* ───────── 全局 ───────── */
+document.querySelectorAll('.game').forEach(g=>g.onclick=()=>{game=g.dataset.game;tab='mods';render()});
+$('#importBtn').onclick=openImport;
+$('#launchBtn').onclick=()=>{
+  if(game==='sk' && Object.keys(pluginIssues()).length){toast('先处理插件问题，不然一进游戏就会闪退');tab='order';render();return}
+  toast(game==='sk'?(SK.simUpdated?'（演示）以原版启动':'（演示）通过 skse64_loader.exe 启动'):'（演示）启动游戏');
+};
+$('#mask').onclick=e=>{if(e.target.id==='mask')closeDlg()};
+$('#toggleNotes').onclick=()=>{const n=$('#notes');n.classList.toggle('hide');$('#toggleNotes').textContent=n.classList.contains('hide')?'显示设计说明':'隐藏设计说明'};
+$('#simUpdate').onclick=()=>{SK.simUpdated=!SK.simUpdated;if(SK.simUpdated)tab='fw';render()};
+function fit(){const s=Math.min((innerWidth-24)/1440,(innerHeight-60)/900,1);$('#win').style.transform=`scale(${s})`}
+addEventListener('resize',fit); fit(); render();
+</script>
+</body>
+</html>

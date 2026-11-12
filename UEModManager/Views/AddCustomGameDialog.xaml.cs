@@ -63,6 +63,9 @@ namespace UEModManager.Views
             EngineType.Godot,
             EngineType.Decima,
             EngineType.Diablo4Engine,
+            EngineType.RageEngine,
+            EngineType.REDengine,
+            EngineType.CreationEngine,
         ];
 
         /// <summary>用户选择的引擎类型（"自动检测"时由调用方处理）。</summary>

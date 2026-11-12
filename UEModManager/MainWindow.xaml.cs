@@ -116,6 +116,8 @@ namespace UEModManager
                 {
                     UpdateNavCounts();
                     UpdateModCountText();
+                    // 老滚/2077：启用、禁用、导入都可能改变插件前置与框架状态
+                    _ = RefreshGameSupportAsync();
                 };
 
                 // 获取服务
@@ -126,6 +128,7 @@ namespace UEModManager
                 _dataMigrator = sp.GetService<DataLocationMigrator>();
                 _healthCheck = sp.GetService<HealthCheckService>();
                 _deployService = sp.GetService<DeploymentService>();
+                InitializeGameSupport(sp);
 
                 // 订阅认证事件
                 if (_localAuthService != null)
@@ -1212,6 +1215,7 @@ namespace UEModManager
         {
             if (sender is FrameworkElement fe && fe.Tag is string tag)
             {
+                CloseGameSupportPage();
                 _activeNavTag = tag;
                 UpdateNavHighlight();
 
@@ -1306,6 +1310,7 @@ namespace UEModManager
         {
             if (CategoryList.SelectedItem is CategoryItem cat)
             {
+                CloseGameSupportPage();
                 _activeNavTag = ""; // 清除库导航高亮
                 UpdateNavHighlight();
                 _vm.Categories.SelectedCategory = cat;
@@ -2193,10 +2198,7 @@ namespace UEModManager
                 var sp = ((App)Application.Current).ServiceProvider;
                 if (sp == null) return;
 
-                var launchWindow = sp.GetRequiredService<Views.LaunchCenterWindow>();
-                launchWindow.Owner = this;
-                launchWindow.Initialize();
-                launchWindow.ShowDialog();
+                OpenLaunchCenter();
             }
             catch (Exception ex)
             {
@@ -2252,6 +2254,7 @@ namespace UEModManager
 
         private void UpdateEmptyState()
         {
+            if (HideModViewsForGameSupportPage()) return;
             var visibleMods = _vm.ModList.Mods;
             var hasSearchText = !string.IsNullOrWhiteSpace(_vm.ModList.SearchText);
             var isEmpty = visibleMods == null || visibleMods.Count == 0;

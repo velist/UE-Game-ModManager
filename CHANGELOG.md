@@ -2,6 +2,52 @@
 
 本文档记录UE Mod Manager的所有版本更新内容。
 
+## v2.2.0 - 2026-11-12
+
+**内测版（仅内测分发，反馈后再定正式版）：新增生化危机9 / 识质存在、GTA5、上古卷轴5 特别版、赛博朋克2077 支持。**
+同时合并了 v2.1.4 的容器解析与引擎接缝修复（影之刃零冲突检测、pak/utoc 旧格式、RE 引擎安装锚点与 `.lua` 落位、导入向导按引擎给扩展名等，详见下方 v2.1.4 一节）。
+
+**新增内置游戏：生化危机9 / 识质存在（RE 引擎）**
+- 引擎 `REEngine`，布局规则见 `ReEngineModLayout`：`.pak` 进 REFramework 的 `pak_mods/`（由 REFramework 自动排在官方补丁号之后，不用改名、不用排号，游戏更新新增官方补丁也不会被 MOD 顶掉）；`natives/` 松散资源原样落游戏根；`.lua` 脚本进 `reframework/autorun/`。
+- Fluffy 的 `modinfo.ini` 多选项包按 MOD 根切分（不再把互斥选项并成一个包）；带版本号的松散资源（`.tex.241106027`）不带 `natives/…` 路径时拒收。
+- REFramework 加载器状态卡与一键安装 REFramework。
+
+**新增内置游戏：GTA5 传承版 / 增强版（RAGE 引擎）**
+- 引擎 `RageEngine`，布局规则见 `Gta5ModLayout`：ASI / ScriptHookV / SHVDN 脚本按相对游戏根的位置落盘（脚本进 `scripts/`、`mods/` 文件夹原样）。
+- `.oiv` 按 OIV 安装；追加 DLC（`dlc.rpf` + `dlclist.xml` 登记）合成进 `update.rpf`，与其它 MOD 的登记按加载顺序合并；替换原版的 `.rpf` / 松散资源拒收。
+- 启动一律带 `-nobattleye`（只能进故事模式，MOD 不会被带进线上）。
+
+**导入预览**
+- 导入确认框改为试运行预览：确认前就能看到会生成哪些包、装到哪里、缺什么。
+
+**新增内置游戏：上古卷轴5 特别版（Steam）、赛博朋克2077（Steam）**
+- 引擎 `CreationEngine` / `REDengine`；路径对话框自动找到 Steam 安装，游戏路径记游戏根（2077 的主程序在 `bin\x64`，选到子目录也能认回游戏根），MOD 路径为 `Data` / `archive\pc\mod`。
+- 导入按游戏根布局识别（`RootLayoutImportPlanner`）：老滚认 `Data/`，省掉 `Data` 的 `textures/`、`meshes/` 等自动补上，散落的 `.esp/.esm/.esl/.bsa` 放进 `Data`，SKSE 加载器与 ENB 文件放游戏根；2077 认 `archive/ bin/ r6/ red4ext/ engine/`，散落的 `.archive/.xl/.reds/.yaml` 放到默认目录。说明文件、截图不进游戏。
+- 带安装向导（FOMOD）的 MOD 与 2077 的 REDmod 暂不支持，导入时明确拒绝并说明原因，不装半套。
+- MOD 文件按游戏根相对路径部署，不再套一层包名目录（`Data/{包名}/x.esp` 游戏不会加载）。UE 等现有游戏的路径规则不变。
+
+**虚拟加载（基于 MO2 的 usvfs）**
+- 这两款游戏默认不往游戏目录复制 MOD：由随安装包附带的 AiVfsLauncher（GPL-3.0，独立开源）在游戏进程里虚拟出 MOD 文件，游戏目录保持原样，切方案即切 MOD。必须从本程序启动游戏才有 MOD。
+- 钩子生效前就加载的文件真实复制：老滚游戏根下的文件（SKSE 加载器与运行库、ENB/ReShade），2077 的 `bin/ engine/ red4ext/`（CET、RED4ext 等框架）。
+- 游戏新建的文件（日志、配置、工具输出）收进新增文件区，不落进游戏目录。
+- 被杀毒软件拦截等虚拟加载失败时，说明原因与加白名单的位置，并可一键改用复制方式启动；下次正常启动时自动清理复制进去的文件。
+
+**上古卷轴5**
+- 按启用的插件生成 plugins.txt：读插件文件头，ESM 在前、前置在依赖者之前，其余保持 MOD 优先级顺序；虚拟加载时按方案映射，不改玩家原文件；复制方式启动时写入原位置并先备份原文件。
+- 启动前检查：缺前置、插件数量超过上限时拦下，并说清是哪个插件缺哪个前置。
+- 装了 SKSE 时自动从 `skse64_loader.exe` 启动。
+- 侧边栏新增「插件顺序」页：最终加载顺序里每个插件的序号、类型（ESM/ESP/ESL）、所属 MOD、前置，缺前置的标红；完整/轻量插件名额进度条。
+- 缺前置可以一键修好：缺的前置在 MOD 库里（没启用）时直接启用它，连它自己的前置一起补上；库里也没有的给出 N 网搜索链接。启动中心被拦下时同样一键修好并自动重试启动。
+- SKSE 卡片：比对 `SkyrimSE.exe` 版本与 SKSE 运行库（`skse64_x_y_z.dll`）。Steam 更新游戏后启动前就拦下，可选「先不用 SKSE 玩」或「去下载新版 SKSE」。
+
+**赛博朋克2077**
+- 侧边栏新增「前置框架」页：CET、RED4ext、redscript、ArchiveXL、TweakXL、Codeware 的安装状态、被几个 MOD 需要、来自哪个 MOD；缺少时写明哪些 MOD 因此用不了，给 N 网下载与导入按钮；框架已在库里但没启用时一键启用。
+- 按文件判断 MOD 需要哪个框架：CET 脚本目录、`.reds`、`.xl`、`r6/tweaks`、`red4ext/plugins` 下的 dll，脚本里引用 Codeware。
+
+**两款游戏共用**
+- MOD 列表上方的体检条：SKSE / 插件顺序 / 前置框架的状态一眼可见，每张卡片带直接处理的按钮。
+- MOD 列表显示专属标记：2077 是「需要 ArchiveXL」/「缺 ArchiveXL」，老滚是「缺前置 N 个」/「N 个插件」；卡片模式只显示有问题的。
+
 ## v2.1.4 - 2026-11-12
 
 影之刃零冲突检测修复版（不含新游戏）。

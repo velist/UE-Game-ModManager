@@ -24,6 +24,9 @@ namespace UEModManager.Models
         private long _fileSize;
         private int _conflictCount;
         private bool _isDuplicate;
+        private string? _supportBadgeText;
+        private bool _supportBadgeIsProblem;
+        private string? _supportBadgeTooltip;
         private PackageKind _kind = PackageKind.Mod;
 
         /// <summary>
@@ -145,6 +148,50 @@ namespace UEModManager.Models
             get => _isDuplicate;
             set => SetField(ref _isDuplicate, value);
         }
+
+        /// <summary>
+        /// 老滚/2077 的专属标记：2077 是"需要 CET、ArchiveXL"/"缺 ArchiveXL"，老滚是"缺前置 2 个"/"3 个插件"。
+        /// 其他游戏为 null，不占位。由主窗口按 GameSupportService 的检测结果写入。
+        /// </summary>
+        [JsonIgnore]
+        public string? SupportBadgeText
+        {
+            get => _supportBadgeText;
+            set
+            {
+                if (SetField(ref _supportBadgeText, value))
+                {
+                    OnPropertyChanged(nameof(HasSupportBadge));
+                    OnPropertyChanged(nameof(HasSupportProblem));
+                }
+            }
+        }
+
+        /// <summary>标记是不是问题（红色）。</summary>
+        [JsonIgnore]
+        public bool SupportBadgeIsProblem
+        {
+            get => _supportBadgeIsProblem;
+            set
+            {
+                if (SetField(ref _supportBadgeIsProblem, value))
+                    OnPropertyChanged(nameof(HasSupportProblem));
+            }
+        }
+
+        [JsonIgnore]
+        public string? SupportBadgeTooltip
+        {
+            get => _supportBadgeTooltip;
+            set => SetField(ref _supportBadgeTooltip, value);
+        }
+
+        [JsonIgnore]
+        public bool HasSupportBadge => !string.IsNullOrEmpty(_supportBadgeText);
+
+        /// <summary>卡片模式空间小，只显示有问题的标记。</summary>
+        [JsonIgnore]
+        public bool HasSupportProblem => HasSupportBadge && _supportBadgeIsProblem;
 
         /// <summary>
         /// 是否为插件（非标准 MOD，任意格式文件放到指定目录）。

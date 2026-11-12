@@ -29,6 +29,17 @@ namespace UEModManager.Services.DeploymentPlanning
     /// </summary>
     public static class DeploymentTargetPathBuilder
     {
+        /// <summary>
+        /// MOD 包的路径相对游戏根（而不是 MOD 目录），部署时不套包目录。
+        ///
+        /// 只有按游戏根布局导入的引擎（上古卷轴5 的 <c>Data/</c>、赛博朋克2077 的 <c>archive/pc/mod/</c> 等，
+        /// 见 <c>EngineProfile.RootLayout</c>）才会产出这种包：那些游戏只认固定目录下的文件，
+        /// <c>Data/{包名}/x.esp</c> 一定不会被加载。UE 等引擎的 MOD 包从不带
+        /// <see cref="Package.PreservesInstallLayout"/>，路径规则保持不变。
+        /// </summary>
+        public static bool IsGameRootRelative(Package package)
+            => package.Kind == PackageKind.Mod && package.PreservesInstallLayout;
+
         /// <summary>计算单个 Artifact 的部署目标绝对路径。</summary>
         public static string ComputeTargetPath(
             PackageArtifact artifact,
@@ -49,6 +60,9 @@ namespace UEModManager.Services.DeploymentPlanning
                     ? Path.Combine(gamePath, targetRootPath, artifactPath)
                     : Path.Combine(gamePath, targetRootPath, PathSanitizer.SanitizeSegment(package.PackageKey), artifactPath);
             }
+
+            if (IsGameRootRelative(package))
+                return Path.Combine(gamePath, PathSanitizer.SanitizeRelative(artifact.RelativeTargetPath));
 
             return Path.Combine(modPath,
                 PathSanitizer.SanitizeSegment(package.PackageKey),
@@ -71,7 +85,7 @@ namespace UEModManager.Services.DeploymentPlanning
                 return Path.GetRelativePath(baseDir, absoluteTargetPath);
             }
 
-            return Path.GetRelativePath(modPath, absoluteTargetPath);
+            return Path.GetRelativePath(IsGameRootRelative(package) ? gamePath : modPath, absoluteTargetPath);
         }
     }
 }

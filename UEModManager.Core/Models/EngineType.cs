@@ -20,6 +20,10 @@ namespace UEModManager.Models
         /// Rockstar 的 RAGE 引擎（GTA5）。MOD 是往游戏根新增的 ASI / ScriptHookV 脚本 / OpenIV mods 文件夹，
         /// 布局规则见 Gta5ModLayout。放在 Unknown 之后，不改动已有成员的数值。
         /// </summary>
-        RageEngine
+        RageEngine,
+        /// <summary>CD Projekt RED 的引擎（赛博朋克2077）。追加在末尾，不改变已有取值。</summary>
+        REDengine,
+        /// <summary>Bethesda 的 Creation Engine（上古卷轴5 特别版）。</summary>
+        CreationEngine
     }
 }
