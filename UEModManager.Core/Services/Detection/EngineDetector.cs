@@ -43,6 +43,12 @@ namespace UEModManager.Services.Detection
             if (hasFileMatching("UnityPlayer.dll") || hasDirectoryMatching("*_Data"))
                 return EngineType.Unity;
 
+            // RAGE（GTA5）：传承版 GTA5.exe / 增强版 GTA5_Enhanced.exe 旁边是 x64*.rpf 档案
+            if (hasFileMatching("x64a.rpf")
+                || hasFileMatching("GTA5.exe")
+                || hasFileMatching("GTA5_Enhanced.exe"))
+                return EngineType.RageEngine;
+
             // RE Engine：natives 目录 或 re_chunk_*.pak 文件
             if (directoryExists("natives") || hasFileMatching("re_chunk_*.pak"))
                 return EngineType.REEngine;

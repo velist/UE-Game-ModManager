@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using UEModManager.Infrastructure;
 using UEModManager.Models;
 using UEModManager.Services.Detection;
+using UEModManager.Services.Gta5;
 using UEModManager.Services.Persistence;
 using UEModManager.Services.Security;
 using AppConfig = UEModManager.Models.AppConfig;
@@ -362,7 +363,9 @@ namespace UEModManager.Services
                 "识质存在",
                 "无主之地4",
                 "死亡搁浅2",
-                "杀戮尖塔2"
+                "杀戮尖塔2",
+                Gta5Game.LegacyGameName,
+                Gta5Game.EnhancedGameName
             };
 
             foreach (var custom in GetCustomGames())
@@ -613,6 +616,11 @@ namespace UEModManager.Services
             bool allowLargestFallback,
             Func<string, long>? fileSizeProvider = null)
         {
+            // GTA5 不走通用排除与"体积最大"回退：游戏根里的 PlayGTAV.exe / GTA5_BE.exe 会被选中，
+            // 另一个版本目录里的主程序也可能更大
+            if (Gta5Game.TryGetEdition(gameName, out var edition))
+                return Gta5Game.SelectMainExecutable(candidates, edition);
+
             var validExes = candidates
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Where(exe => !IsAuxiliaryExecutable(exe, gameName))
@@ -680,6 +688,16 @@ namespace UEModManager.Services
             if (IsPhantomBladeZero(gameName))
                 return MatchPhantomBladeZero(validExes);
 
+            // GTA5：只认该版本的主程序。PlayGTAV.exe（启动器入口）、GTA5_BE.exe（BattlEye 外壳）不是本体；
+            // 传承版与增强版目录名互为前缀，选错版本的 exe 会把两个游戏的配置串在一起
+            if (Gta5Game.TryGetEdition(gameName, out var gta5Edition))
+                return Gta5Game.SelectMainExecutable(validExes, gta5Edition);
+
+            // RE9：游戏根下 re9.exe，旁边的 CrashReport.exe / InstallerMessage.exe 不是本体
+            if (gameName == "生化危机9")
+                return validExes.FirstOrDefault(e =>
+                    string.Equals(Path.GetFileName(e), "re9.exe", StringComparison.OrdinalIgnoreCase));
+
             return null;
         }
 
@@ -739,7 +757,8 @@ namespace UEModManager.Services
         private static readonly HashSet<string> BuiltInGames = new()
         {
             "黑神话·悟空", "剑星", "剑星 (CNS)", "光与影：33号远征队", "明末·渊虚之羽", "影之刃零",
-            "暗黑破坏神4", "生化危机9", "识质存在", "无主之地4", "死亡搁浅2", "杀戮尖塔2"
+            "暗黑破坏神4", "生化危机9", "识质存在", "无主之地4", "死亡搁浅2", "杀戮尖塔2",
+            Gta5Game.LegacyGameName, Gta5Game.EnhancedGameName
         };
 
         /// <summary>
@@ -754,6 +773,7 @@ namespace UEModManager.Services
             if (gameName == "死亡搁浅2") return EngineType.Decima;
             if (gameName == "生化危机9" || gameName == "识质存在") return EngineType.REEngine;
             if (gameName == "暗黑破坏神4") return EngineType.Diablo4Engine;
+            if (Gta5Game.IsGta5(gameName)) return EngineType.RageEngine;
 
             if (IsBuiltInGame(gameName)) return EngineType.UnrealEngine;
 

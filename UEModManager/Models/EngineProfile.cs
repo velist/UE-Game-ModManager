@@ -107,6 +107,29 @@ namespace UEModManager.Models
                 [],
                 ["xinput1_3.dll", "d3d11.dll", "d3d12.dll", "dinput8.dll", "winmm.dll", "dsound.dll"])
         ];
+        /// <summary>
+        /// GTA5 的共享组件：几乎每个 ASI / 脚本 MOD 都顺手带一份 ScriptHookV、ASI 加载器或 SHVDN，
+        /// 它们是同一个运行时，不该报成 MOD 之间的冲突。
+        /// </summary>
+        public static readonly SharedComponentRule[] Gta5SharedComponentRules =
+        [
+            new("ScriptHookV 运行时",
+                [],
+                ["scripthookv.dll", "dinput8.dll"]),
+            new("ScriptHookVDotNet 运行时",
+                [],
+                ["scripthookvdotnet.asi", "scripthookvdotnet.ini", "scripthookvdotnet2.dll", "scripthookvdotnet3.dll",
+                 "scripthookvdotnet2.xml", "scripthookvdotnet3.xml"]),
+            new("RAGENativeUI / LemonUI",
+                [],
+                ["ragenativeui.dll", "lemonui.shvdn2.dll", "lemonui.shvdn3.dll", "nativeui.dll"]),
+            // 多个 MOD 对 mods 里 update.rpf 的修改（追加载具登记 dlclist、OIV 改档案内文件）
+            // 部署时按加载顺序合成一份，不是互相覆盖
+            new("按启用的 MOD 合成的 update.rpf",
+                ["mods/update/update.rpf"],
+                [])
+        ];
+
         /// <summary>文件分组优先级扩展名，靠前的优先作为组名。</summary>
         public string[] GroupPriorityExtensions { get; init; } = [];
 
@@ -142,17 +165,23 @@ namespace UEModManager.Models
                 GroupPriorityExtensions = new[] { ".dll", ".unity3d", ".assets" }
             },
 
+            // RE 引擎的布局规则见 Core 的 ReEngineModLayout：
+            // pak 进 REFramework 的 pak_mods/（MOD 目录），natives/ 松散文件与 .lua 脚本按原路径进游戏根。
+            // .tex/.mesh 不再列为"直接导入"：单个松散资源没有 natives/... 路径，装到哪里游戏都读不到；
+            // 它们的真实扩展名还带版本号（.tex.241106027），按 .tex 本来也匹配不上。
             [EngineType.REEngine] = new EngineProfile
             {
                 DisplayName = "RE Engine",
-                // .lua 不在这里：REFramework 脚本是"由加载器跑起来的载荷"，
+                // .lua 不在 ModFileExtensions：REFramework 脚本是"由加载器跑起来的载荷"，
                 // 与 UE4SS 的 lua 同类，制品类型一律算插件（见 ArtifactTypeDetector.PluginExtensions）。
-                // 以前两边各写一份（这里算 MOD、那边算插件），同一个 .lua 直接拖入与放进压缩包
-                // 会得到两种身份，部署位置与冲突语义随入口变化。
-                ModFileExtensions = new HashSet<string> { ".pak", ".tex", ".mesh" },
+                // 但松散 .lua 仍要能直接拖入 —— 落在 DirectImportExtensions，由下面的
+                // LoosePayloadRoots 决定它进 reframework/autorun/（与 ReEngineModLayout 一致）。
+                // .tex/.mesh 不再列为直接导入：单个松散资源没有 natives/... 路径，装到哪里游戏都读不到；
+                // 它们的真实扩展名还带版本号（.tex.241106027），按 .tex 本来也匹配不上。
+                ModFileExtensions = new HashSet<string> { ".pak" },
                 BinaryModExtensions = new HashSet<string> { ".pak" },
-                DirectImportExtensions = new HashSet<string> { ".pak", ".tex", ".mesh", ".lua" },
-                FileDialogFilter = "MOD文件|*.zip;*.rar;*.7z;*.pak;*.tex;*.mesh;*.lua|所有文件|*.*",
+                DirectImportExtensions = new HashSet<string> { ".pak", ".lua" },
+                FileDialogFilter = "MOD文件|*.zip;*.rar;*.7z;*.pak;*.lua|所有文件|*.*",
                 // RE 的松散资源由 REFramework 的 LooseFileLoader 按游戏内路径读取，
                 // natives/ 与 reframework/ 必须原样保留；pak 交给 REFramework 的 pak_mods/。
                 InstallAnchors = new HashSet<string> { "natives", "reframework", "pak_mods" },
@@ -160,9 +189,12 @@ namespace UEModManager.Models
                 {
                     [".lua"] = "reframework/autorun",
                 },
-                DefaultModPathPatterns = new[] { "natives", "Mods" },
+                // pak 进 REFramework 的 pak_mods/（MOD 目录）；详见 Core 的 ReEngineModLayout：
+                // REFramework 启动时递归扫描该目录下的 .pak，依次挂到官方最后一个补丁号之后，
+                // 不用改名、不用排号，游戏更新新增官方补丁也不会被 MOD 顶掉。
+                DefaultModPathPatterns = new[] { UEModManager.Services.Import.ReEngineModLayout.PakModsDirectory },
                 ConflictStrategy = ConflictStrategy.FilePath,
-                GroupPriorityExtensions = new[] { ".pak", ".tex", ".mesh" }
+                GroupPriorityExtensions = new[] { ".pak" }
             },
 
             [EngineType.Godot] = new EngineProfile
@@ -205,6 +237,24 @@ namespace UEModManager.Models
                 GroupPriorityExtensions = new[] { ".mpq", ".json", ".stl" }
             },
 
+            // GTA5 的布局规则见 Core 的 Gta5ModLayout：所有 MOD 都是相对游戏根的插件包
+            // （ASI / ScriptHookV 进游戏根、SHVDN 脚本进 scripts/、mods/ 文件夹原样），不往 MOD 目录里套包目录。
+            // GTA5 的导入整条绕开通用分组，扩展名表只用来标出资源容器 .rpf（只接受 mods/ 里的副本）；
+            // .asi / .dll 不能列进来，否则会被标成"MOD 资源"而不是插件载荷。
+            // MOD 目录取 mods（OpenIV 的 mods 文件夹），只用来满足"每个游戏都有 MOD 目录"的配置要求。
+            [EngineType.RageEngine] = new EngineProfile
+            {
+                DisplayName = "RAGE",
+                ModFileExtensions = new HashSet<string> { ".rpf" },
+                BinaryModExtensions = new HashSet<string> { ".rpf" },
+                DirectImportExtensions = new HashSet<string>(),
+                FileDialogFilter = "MOD文件|*.zip;*.rar;*.7z;*.asi;*.dll;*.cs;*.vb|所有文件|*.*",
+                DefaultModPathPatterns = new[] { UEModManager.Services.Import.Gta5ModLayout.ModsDirectory },
+                ConflictStrategy = ConflictStrategy.FilePath,
+                SharedComponentRules = Gta5SharedComponentRules,
+                GroupPriorityExtensions = new[] { ".asi", ".dll" }
+            },
+
             [EngineType.Unknown] = new EngineProfile
             {
                 DisplayName = "通用",
@@ -240,6 +290,7 @@ namespace UEModManager.Models
                 "godot" => EngineType.Godot,
                 "decima" => EngineType.Decima,
                 "diablo4engine" or "diablo4" or "d4engine" or "d4" or "暗黑4引擎" or "暗黑 4 引擎" => EngineType.Diablo4Engine,
+                "rageengine" or "rage" => EngineType.RageEngine,
                 _ => EngineType.Unknown
             };
         }

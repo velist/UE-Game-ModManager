@@ -1528,7 +1528,11 @@ namespace UEModManager
             // Step 2: 打开确认对话框
             var confirmDlg = new Views.ImportConfirmDialog(
                 _vm.PackageImport, _vm.PackageRepo, _vm.ProfileService, _gameConfig)
-            { Owner = this, FilePaths = filesToImport.ToList() };
+            {
+                Owner = this, FilePaths = filesToImport.ToList(),
+                // 预览里缺 REFramework 时的「一键安装」，走与状态条同一套流程
+                InstallREFramework = owner => InstallREFrameworkAsync(owner),
+            };
 
             if (confirmDlg.ShowDialog() == true && confirmDlg.ImportResults != null)
             {
@@ -2241,6 +2245,9 @@ namespace UEModManager
                 name = LanguageManager.IsEnglish ? "All MODs" : UiText.Get("全部 MOD");
             ModCountText.Text = name;
             UpdateEmptyState();
+            // 切游戏、导入、启用禁用之后都会走到这里，顺带刷新加载器状态（只是几次文件探测）
+            RefreshLoaderStatus();
+            RefreshGta5SafetyButton();
         }
 
         private void UpdateEmptyState()

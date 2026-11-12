@@ -13,6 +13,7 @@ using System.Windows.Controls;
 using UEModManager.Infrastructure;
 using UEModManager.Models;
 using UEModManager.Services;
+using UEModManager.Services.Gta5;
 
 namespace UEModManager.Views
 {
@@ -281,7 +282,11 @@ namespace UEModManager.Views
             if (!string.IsNullOrEmpty(foundGamePath) && !string.IsNullOrEmpty(foundExePath))
             {
                 modPath = DeduceModPathFromExe(foundExePath, gameName);
-                statusText = UiText.Interpolate($"\u2713 \u627e\u5230\u6e38\u620f: {Path.GetFileName(foundExePath)}");
+                // 推导规则只认 UE 的 Binaries\Win64 结构；非 UE 引擎的 exe 就在游戏根，
+                // 以前这里直接留空，RE9 自动搜到游戏后 MOD 路径却是空的。
+                if (string.IsNullOrEmpty(modPath) && engineType != EngineType.UnrealEngine)
+                    modPath = ResolveCommonModPath(foundGamePath, engineType);
+                statusText =UiText.Interpolate($"\u2713 \u627e\u5230\u6e38\u620f: {Path.GetFileName(foundExePath)}");
             }
             else
             {
@@ -289,7 +294,11 @@ namespace UEModManager.Views
                 if (!string.IsNullOrEmpty(fallbackGamePath))
                 {
                     foundGamePath = fallbackGamePath;
-                    var modSearchPaths = GetModSearchPaths(fallbackGamePath);
+                    // GetModSearchPaths 是 UE 的目录表，最后一项还是游戏根本身（必然存在）：
+                    // 非 UE 引擎走它会把 MOD 路径定成游戏根，RE 的 pak 因此被铺进游戏根的子目录里。
+                    var modSearchPaths = engineType == EngineType.UnrealEngine
+                        ? GetModSearchPaths(fallbackGamePath)
+                        : Array.Empty<string>();
                     modPath = modSearchPaths.FirstOrDefault(Directory.Exists) ?? string.Empty;
 
                     if (string.IsNullOrEmpty(modPath))
@@ -456,6 +465,11 @@ namespace UEModManager.Views
                 return !excludeKeywords.Any(keyword => fileName.Contains(keyword));
             }).ToArray();
             
+            // GTA5：只认该版本的主程序（GTA5.exe / GTA5_Enhanced.exe）。PlayGTAV.exe、GTA5_BE.exe 不是本体，
+            // 也不能回退到"体积最大"——模糊搜目录时会搜到另一个版本，选中它的 exe 等于把两个游戏串了
+            if (Gta5Game.TryGetEdition(gameName, out var gta5Edition))
+                return Gta5Game.SelectMainExecutable(exeFiles, gta5Edition) ?? "";
+
             if (validExes.Length == 0) return "";
             if (validExes.Length == 1) return validExes[0];
             
@@ -479,6 +493,9 @@ namespace UEModManager.Views
 
                 // 两个同名 PBZ.exe（启动壳 / 本体），规则与启动游戏共用
                 "影之刃零" => GameConfigService.SelectExecutable(validExes, coreGameName, allowLargestFallback: false),
+
+                // Steam 实装（Capcom 官方排障帖）：游戏根下 re9.exe，旁边还有 CrashReport.exe / InstallerMessage.exe
+                "生化危机9" => validExes.FirstOrDefault(exe => Path.GetFileName(exe).Equals("re9.exe", StringComparison.OrdinalIgnoreCase)),
                 
                 _ => validExes.FirstOrDefault(exe => 
                      {
@@ -890,8 +907,14 @@ namespace UEModManager.Views
                 "巫师3" => new[] { "The Witcher 3 Wild Hunt", "Witcher3", "巫师3" },
                 "无主之地4" => new[] { "Borderlands 4", "Borderlands4", "BorderLands 4", "BorderLands4", "无主之地4", "无主之地 4" },
                 "影之刃零" => new[] { "PBZ", "Phantom Blade Zero", "PhantomBladeZero", "影之刃零" },
+                "生化危机9" => new[] { "RESIDENT EVIL requiem", "BIOHAZARD requiem", "RE_Requiem", "Resident Evil Requiem", "生化危机9" },
+                _ when Gta5Game.TryGetEdition(gameName, out var edition) => Gta5Game.InstallDirectoryKeywords(edition).ToArray(),
                 _ => new[] { gameName, gameName.Replace(" ", ""), gameName.Replace(" ", "_") }
             };
+
+            // GTA5 还常装在 Rockstar 启动器 / Epic 的默认目录
+            if (Gta5Game.IsGta5(gameName))
+                commonPaths = commonPaths.Concat(Gta5Game.CommonLibraryRoots).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
             foreach (var basePath in commonPaths)
             {
@@ -915,6 +938,14 @@ namespace UEModManager.Views
                     }
                 }
             }
+
+            // "Grand Theft Auto V" 是 "Grand Theft Auto V Enhanced" 的前缀，两个版本会互相搜到：
+            // 只留下真有该版本主程序的目录，否则自动搜索的回退分支会把另一个版本的目录填进来
+            if (Gta5Game.TryGetEdition(gameName, out var gta5Edition))
+                return searchPaths
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Where(dir => Gta5Game.IsInstallDirectoryOf(dir, gta5Edition, File.Exists))
+                    .ToArray();
 
             return searchPaths.Distinct().ToArray();
         }
@@ -1043,6 +1074,10 @@ namespace UEModManager.Views
                 "光与影：33号远征队" => new[] { "Expedition33Steam-Win64-Shipping", "Expedition33", "Sandfall-Win64-Shipping", "Sandfall" },
                 // Steam 库里按目录名精确拼接，PBZ 是 Steam installdir
                 "影之刃零" => new[] { "PBZ", "Phantom Blade Zero", "PhantomBladeZero" },
+                // Steam installdir 同时带欧美与日版标题；早期攻略里的 RE_Requiem 一并兼容
+                "生化危机9" => new[] { "RESIDENT EVIL requiem BIOHAZARD requiem", "RE_Requiem", "Resident Evil Requiem" },
+                // Steam installdir：传承版 Grand Theft Auto V，增强版 Grand Theft Auto V Enhanced；Epic 为 GTAV / GTAVEnhanced
+                _ when Gta5Game.TryGetEdition(gameName, out var edition) => Gta5Game.InstallDirectoryKeywords(edition).ToArray(),
                 "艾尔登法环" => new[] { "Elden Ring", "EldenRing" },
                 "赛博朋克2077" => new[] { "Cyberpunk 2077", "Cyberpunk2077" },
                 "巫师3" => new[] { "The Witcher 3 Wild Hunt", "Witcher3" },

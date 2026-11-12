@@ -320,6 +320,10 @@ namespace UEModManager
                     // 回收上一次进程被强杀留下的解压临时目录。
                     services.AddSingleton<RepositoryReclaimService>();
                     services.AddSingleton<PackageImportService>();
+                    services.AddSingleton<REFrameworkService>();
+                    services.AddSingleton<Gta5OnlineSafetyService>();
+                    services.AddSingleton<Gta5KeyProvider>();
+                    services.AddSingleton<Gta5ArchiveComposer>();
                     services.AddSingleton<DataMigrationService>();
                     services.AddSingleton<AvatarLocationMigrator>();
 

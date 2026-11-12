@@ -48,6 +48,7 @@ namespace UEModManager.Views
             LoadProfiles();
             AnalyzeFiles();
             UpdateDeployPaths();
+            _ = StartPreviewAsync();
         }
 
         private void LoadProfiles()
@@ -119,9 +120,15 @@ namespace UEModManager.Views
             CheckConflicts();
         }
 
+        /// <summary>
+        /// RE 引擎的插件/配置不需要玩家填安装目录：.lua 进 reframework/autorun/、natives/ 原样进游戏根，
+        /// 由导入服务按 ReEngineModLayout 定位。默认值 Binaries/Win64 是 UE 的目录，填进去反而装错。
+        /// </summary>
+        private bool LayoutDecidesTargetPath => _gameConfig.CurrentEngineType is EngineType.REEngine or EngineType.RageEngine;
+
         private void UpdateTargetPathPanel()
         {
-            var hasNonMod = _fileEntries.Any(f => f.Kind != PackageKind.Mod && f.ShouldImport);
+            var hasNonMod = _fileEntries.Any(f => f.Kind != PackageKind.Mod && f.ShouldImport) && !LayoutDecidesTargetPath;
             TargetPathPanel.Visibility = hasNonMod ? Visibility.Visible : Visibility.Collapsed;
             if (!hasNonMod || !string.IsNullOrWhiteSpace(TargetPathTextBox.Text))
                 return;
@@ -193,33 +200,7 @@ namespace UEModManager.Views
             grid.Children.Add(namePanel);
 
             // 类型标签
-            var kindColor = entry.Kind switch
-            {
-                PackageKind.Plugin => Color.FromRgb(0xa8, 0x55, 0xf7),
-                PackageKind.Config => Color.FromRgb(0xf5, 0x9e, 0x0b),
-                _ => Color.FromRgb(0x06, 0xb6, 0xd4)
-            };
-            var kindLabel = entry.Kind switch
-            {
-                PackageKind.Plugin => UiText.Get("插件"),
-                PackageKind.Config => UiText.Get("配置"),
-                _ => "MOD"
-            };
-            var kindBadge = new Border
-            {
-                Background = new SolidColorBrush(Color.FromArgb(0x20, kindColor.R, kindColor.G, kindColor.B)),
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(8, 2, 8, 2),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock
-                {
-                    Text = kindLabel,
-                    FontSize = 11,
-                    FontWeight = FontWeights.Medium,
-                    Foreground = new SolidColorBrush(kindColor)
-                }
-            };
+            var kindBadge = KindBadge(entry.Kind);
             Grid.SetColumn(kindBadge, 1);
             grid.Children.Add(kindBadge);
 
@@ -244,13 +225,44 @@ namespace UEModManager.Views
                 VerticalAlignment = VerticalAlignment.Center,
                 Tag = entry
             };
-            checkbox.Checked += (_, _) => { entry.ShouldImport = true; UpdateTargetPathPanel(); UpdateDeployPaths(); };
-            checkbox.Unchecked += (_, _) => { entry.ShouldImport = false; UpdateTargetPathPanel(); UpdateDeployPaths(); };
+            checkbox.Checked += (_, _) => { entry.ShouldImport = true; UpdateTargetPathPanel(); UpdateDeployPaths(); RenderPreview(); };
+            checkbox.Unchecked += (_, _) => { entry.ShouldImport = false; UpdateTargetPathPanel(); UpdateDeployPaths(); RenderPreview(); };
             Grid.SetColumn(checkbox, 3);
             grid.Children.Add(checkbox);
 
             Infrastructure.MotionAssist.SetEnter(border, true);
             FileListPanel.Children.Add(border);
+        }
+
+        private static Border KindBadge(PackageKind kind)
+        {
+            var kindColor = kind switch
+            {
+                PackageKind.Plugin => Color.FromRgb(0xa8, 0x55, 0xf7),
+                PackageKind.Config => Color.FromRgb(0xf5, 0x9e, 0x0b),
+                _ => Color.FromRgb(0x06, 0xb6, 0xd4)
+            };
+            var kindLabel = kind switch
+            {
+                PackageKind.Plugin => UiText.Get("插件"),
+                PackageKind.Config => UiText.Get("配置"),
+                _ => "MOD"
+            };
+            return new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(0x20, kindColor.R, kindColor.G, kindColor.B)),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(8, 2, 8, 2),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = kindLabel,
+                    FontSize = 11,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = new SolidColorBrush(kindColor)
+                }
+            };
         }
 
         private void CheckConflicts()
@@ -298,8 +310,9 @@ namespace UEModManager.Views
             var toImport = selectedEntries.Select(f => f.FilePath).ToArray();
             if (toImport.Length == 0) return;
 
-            var targetRootPath = NormalizeTargetPath(TargetPathTextBox.Text);
-            if (selectedEntries.Any(f => f.Kind != PackageKind.Mod) && string.IsNullOrWhiteSpace(targetRootPath))
+            var targetRootPath = LayoutDecidesTargetPath ? null : NormalizeTargetPath(TargetPathTextBox.Text);
+            if (!LayoutDecidesTargetPath
+                && selectedEntries.Any(f => f.Kind != PackageKind.Mod) && string.IsNullOrWhiteSpace(targetRootPath))
             {
                 CyberMessageBox.Show(this, UiText.Get("插件/配置文件需要指定安装目录。"), UiText.Get("缺少目标目录"), MessageBoxButton.OK, MessageBoxImage.Warning);
                 TargetPathTextBox.Focus();
@@ -319,7 +332,9 @@ namespace UEModManager.Views
             List<PackageImportResult>? results;
             try
             {
-                results = await Task.Run(() => _importService.ImportAsync(toImport, targetRootPath));
+                // 交回预览：复用它已解压的目录；没选中的输入的解压目录在关窗时随预览一起删除
+                var preview = _preview;
+                results = await Task.Run(() => _importService.ImportAsync(toImport, targetRootPath, preview));
             }
             catch (Exception ex)
             {
@@ -379,6 +394,14 @@ namespace UEModManager.Views
             var nonModTargetPath = NormalizeTargetPath(TargetPathTextBox.Text);
             PluginPathText.Text = string.IsNullOrEmpty(nonModTargetPath) ? UiText.Get("未配置") : Path.Combine(_gameConfig.CurrentGamePath ?? "游戏根目录", nonModTargetPath);
             ConfigPathText.Text = string.IsNullOrEmpty(nonModTargetPath) ? UiText.Get("未配置") : Path.Combine(_gameConfig.CurrentGamePath ?? "游戏根目录", nonModTargetPath);
+            if (LayoutDecidesTargetPath)
+            {
+                // RE：插件/配置按自带的 natives/、reframework/ 路径相对游戏根安装
+                var gameRoot = string.IsNullOrEmpty(_gameConfig.CurrentGamePath) ? UiText.Get("未配置") : _gameConfig.CurrentGamePath;
+                PluginPathText.Text = gameRoot;
+                ConfigPathText.Text = gameRoot;
+                nonModTargetPath = _gameConfig.CurrentGamePath;
+            }
 
             bool hasMod = _fileEntries.Any(f => f.Kind == PackageKind.Mod && f.ShouldImport);
             bool hasPlugin = _fileEntries.Any(f => f.Kind == PackageKind.Plugin && f.ShouldImport);
@@ -427,6 +450,7 @@ namespace UEModManager.Views
         private void TargetPathTextBox_TextChanged(object sender, TextChangedEventArgs e)
         {
             UpdateDeployPaths();
+            if (!_previewRunning && _preview != null) RenderPreview();
         }
 
         private void OpenGamePathDialog()

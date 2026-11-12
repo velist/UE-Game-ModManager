@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using SharpCompress.Common;
@@ -12,6 +13,7 @@ using UEModManager.Models;
 using UEModManager.Services.Conflict;
 using UEModManager.Services.Detection;
 using UEModManager.Services.Import;
+using UEModManager.Services.Gta5.Rpf;
 using UEModManager.Services.Security;
 using UEModManager.Localization;
 using IOPath = System.IO.Path;
@@ -96,6 +98,23 @@ namespace UEModManager.Services
         /// </summary>
         private EngineProfile EngineConfig => EngineProfile.Get(_gameConfig.CurrentEngineType);
 
+        /// <summary>
+        /// 当前游戏是 RE 引擎：安装位置由 <see cref="ReEngineModLayout"/> 决定 ——
+        /// pak 进 pak_mods/，natives/ 与 reframework/ 按原路径进游戏根。
+        /// </summary>
+        private bool IsReEngine => _gameConfig.CurrentEngineType == EngineType.REEngine;
+
+        /// <summary>
+        /// 当前游戏是 GTA5（RAGE 引擎）：安装位置由 <see cref="Gta5ModLayout"/> 决定 ——
+        /// 一次导入一个插件包，文件按相对游戏根的位置原样落盘（ASI / ScriptHookV 进游戏根，
+        /// 脚本进 scripts/，mods/ 文件夹原样）；.oiv、替换原版的 .rpf、dlcpacks 拒收。
+        /// </summary>
+        private bool IsGta5 => _gameConfig.CurrentEngineType == EngineType.RageEngine;
+
+        /// <summary>解压 / 文件夹产物的筛选：GTA5 额外保留 RAGEPluginHook.exe。</summary>
+        private bool ShouldImportExtracted(string filePath)
+            => IsGta5 ? Gta5ModLayout.ShouldImport(filePath) : ArchiveImportPolicy.ShouldImport(filePath);
+
         // ─── 主导入入口 ───
 
         /// <summary>
@@ -114,21 +133,125 @@ namespace UEModManager.Services
             }
         }
 
+        // ─── 会话：试运行（导入预览）与复用预览的解压结果 ───
+
+        private static readonly AsyncLocal<ImportSession?> CurrentSession = new();
+
+        private static ImportSession? Session => CurrentSession.Value;
+
+        /// <summary>
+        /// 导入预览：把每个输入按当前游戏的规则完整走一遍导入流水线（解压、拆包、定位、校验），
+        /// 但不写仓库、不登记，返回"会生成哪些包、装到哪里、哪些会被拒收或跳过"。
+        /// 确认后把返回值传给 <see cref="ImportAsync(string[], string?, ImportPreview?)"/>，复用已解压的目录。
+        /// </summary>
+        public async Task<ImportPreview> PreviewAsync(string[] filePaths, string? targetRootPath = null)
+        {
+            var extracted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var registered = new List<Package>();
+            var items = new List<ImportPreviewItem>();
+
+            foreach (var filePath in filePaths)
+            {
+                var session = new ImportSession
+                {
+                    DryRun = true, Extracted = extracted, ReservedKeys = reserved, Registered = registered,
+                };
+                var item = new ImportPreviewItem { SourcePath = filePath };
+                CurrentSession.Value = session;
+                try
+                {
+                    item.Results.AddRange(await ImportSingleAsync(filePath, targetRootPath));
+                }
+                finally
+                {
+                    CurrentSession.Value = null;
+                }
+                item.Skipped.AddRange(session.Skipped);
+                items.Add(item);
+            }
+
+            return new ImportPreview(items, extracted);
+        }
+
         /// <summary>
         /// 从文件路径导入包。支持压缩包和直接文件。
         /// 返回导入成功的包列表。
         /// </summary>
-        public async Task<List<PackageImportResult>> ImportAsync(string[] filePaths, string? targetRootPath = null)
+        public Task<List<PackageImportResult>> ImportAsync(string[] filePaths, string? targetRootPath = null)
+            => ImportAsync(filePaths, targetRootPath, preview: null);
+
+        /// <summary>导入；传入预览时复用预览已解压的目录（用过即删）。</summary>
+        public async Task<List<PackageImportResult>> ImportAsync(
+            string[] filePaths, string? targetRootPath, ImportPreview? preview)
         {
             filePaths = CoalesceLooseContainerSets(filePaths);
             var results = new List<PackageImportResult>();
-            foreach (var filePath in filePaths)
+            CurrentSession.Value = preview == null
+                ? null
+                : new ImportSession { DryRun = false, Extracted = preview.ExtractedDirectories };
+            try
             {
-                var result = await ImportSingleAsync(filePath, targetRootPath);
-                results.AddRange(result);
+                foreach (var filePath in filePaths)
+                {
+                    var result = await ImportSingleAsync(filePath, targetRootPath);
+                    results.AddRange(result);
+                }
+            }
+            finally
+            {
+                CurrentSession.Value = null;
             }
             WarmUpImported(results);
             return results;
+        }
+
+        private async Task<(string relativePath, string fileHash, long fileSize)> StoreAsync(
+            string packageKey, string sourceFilePath, string? targetRelativeName = null)
+        {
+            if (Session?.DryRun != true)
+                return await _objectStore.StoreFileAsync(packageKey, sourceFilePath, targetRelativeName);
+
+            // 试运行：路径与真实落盘一致、哈希照算（重复判定要用），只是不复制
+            var name = PathSanitizer.SanitizeRelative(targetRelativeName ?? IOPath.GetFileName(sourceFilePath));
+            return (IOPath.Combine(packageKey, "files", name),
+                await ObjectStore.ComputeFileHashAsync(sourceFilePath),
+                new FileInfo(sourceFilePath).Length);
+        }
+
+        private async Task RegisterAsync(Package package)
+        {
+            if (Session is { DryRun: true } session)
+            {
+                session.ReservedKeys.Add(package.PackageKey);
+                session.Registered.Add(package);
+                return;
+            }
+
+            await _repository.RegisterPackageAsync(package);
+            PackageImported?.Invoke(package);
+        }
+
+        /// <summary>记下一个不会装进游戏的文件（日志由调用方照旧记）。</summary>
+        private static void NoteSkipped(string rootDirectory, string filePath, string reason)
+        {
+            var session = Session;
+            if (session == null) return;
+            var relative = IOPath.GetRelativePath(rootDirectory, filePath);
+            if (relative.StartsWith("..", StringComparison.Ordinal)) relative = IOPath.GetFileName(filePath);
+            session.Skipped.Add(new ImportSkippedFile(relative, reason));
+        }
+
+        /// <summary>按通用筛选策略被排除的文件，给玩家看的原因。</summary>
+        private static string ExclusionReason(string filePath)
+        {
+            if (ArchiveImportPolicy.IsJunkName(filePath)) return "压缩软件或系统留下的残留文件";
+            return IOPath.GetExtension(filePath).ToLowerInvariant() switch
+            {
+                ".exe" or ".msi" or ".bat" or ".cmd" or ".ps1" => "独立的可执行程序，不会装进游戏目录",
+                ".sig" or ".sha" or ".md5" or ".sfv" => "校验文件，装进去反而会让游戏校验报错",
+                _ => "调试符号、日志等对游戏无用的文件",
+            };
         }
 
         /// <summary>
@@ -153,6 +276,24 @@ namespace UEModManager.Services
                 if (isDirectory)
                 {
                     results = await ImportFolderAsync(filePath, targetRootPath);
+                    return results;
+                }
+
+                if (IsReEngine && ReEngineModLayout.IsVersionedLooseAsset(filePath))
+                {
+                    _logger.LogInformation("拒收缺少 natives 路径的 RE 松散资源: {Path}", filePath);
+                    results.Add(new PackageImportResult
+                    {
+                        Success = false,
+                        ErrorMessage = UiText.Interpolate(
+                            $"“{IOPath.GetFileName(filePath)}”是单个游戏资源文件，缺少 natives 目录结构，装进去游戏也读不到。请导入这个 MOD 的整个压缩包或文件夹")
+                    });
+                    return results;
+                }
+
+                if (IsGta5)
+                {
+                    results = await ImportGta5FileAsync(filePath, targetRootPath);
                     return results;
                 }
 
@@ -262,7 +403,7 @@ namespace UEModManager.Services
 
                     if (string.IsNullOrWhiteSpace(safeRelativeName)) continue;
 
-                    var (relPath, hash, size) = await _objectStore.StoreFileAsync(pluginName, file, safeRelativeName);
+                    var (relPath, hash, size) = await StoreAsync(pluginName, file, safeRelativeName);
                     if (!seenArtifacts.Add(safeRelativeName + "\n" + hash)) continue;
 
                     totalSize += size;
@@ -282,8 +423,7 @@ namespace UEModManager.Services
                 package.TotalSize = totalSize;
                 package.ContentHash = await ObjectStore.ComputeContentHashAsync(files);
 
-                await _repository.RegisterPackageAsync(package);
-                PackageImported?.Invoke(package);
+                await RegisterAsync(package);
 
                 _logger.LogInformation("插件已导入: {Name} ({Count} 个文件)", pluginName, files.Count);
                 return new PackageImportResult { Success = true, Package = package };
@@ -331,16 +471,24 @@ namespace UEModManager.Services
                     PreservesInstallLayout = looseRoot != null,
                 };
 
-                var (relPath, hash, size) = await _objectStore.StoreFileAsync(fileName, filePath);
+                var (relPath, hash, size) = await StoreAsync(fileName, filePath);
                 package.TotalSize = size;
                 package.ContentHash = hash;
+
+                // RE：re_chunk_000.pak.patch_002.pak 这类"手动丢进游戏根"用的名字改成包名，
+                // 交给 REFramework 在 pak_mods/ 里自动排号，否则会钉死在可能已被官方补丁占用的号上。
+                var targetName = IsReEngine && kind == PackageKind.Mod
+                    ? ReEngineModLayout.ResolvePakFileName(filePath, fileName)
+                    : IOPath.GetFileName(filePath);
 
                 package.Artifacts.Add(new PackageArtifact
                 {
                     PackageId = package.Id,
                     RelativeSourcePath = relPath,
+                    // 引擎声明了固定安装根的松散载荷：位置由引擎决定（RE 的 .lua → reframework/autorun/）；
+                    // 其余走 targetName（RE 的补丁式 pak 改名后进 pak_mods/，其它引擎就是原文件名）。
                     RelativeTargetPath = looseRoot is null
-                        ? IOPath.GetFileName(filePath)
+                        ? targetName
                         : IOPath.Combine(looseRoot, IOPath.GetFileName(filePath)),
                     FileName = IOPath.GetFileName(filePath),
                     FileSize = size,
@@ -372,8 +520,7 @@ namespace UEModManager.Services
                     }
                 }
 
-                await _repository.RegisterPackageAsync(package);
-                PackageImported?.Invoke(package);
+                await RegisterAsync(package);
 
                 return new PackageImportResult { Success = true, Package = package };
             });
@@ -441,74 +588,42 @@ namespace UEModManager.Services
             var tempRoot = IOPath.Combine(_objectStore.RepositoryRoot, ".import-tmp");
             var tempDir = IOPath.Combine(tempRoot, $"uemod_import_{Guid.NewGuid()}");
             var archiveName = IOPath.GetFileNameWithoutExtension(filePath);
+            var archiveKey = IOPath.GetFullPath(filePath);
 
-            // 先回收上次没能清掉的解压残留：本方法的 finally 会删自己的临时目录，但进程被强杀
-            // （任务管理器结束进程/断电）时不会执行，几十 GB 的解压产物就永久留在仓库根下。
-            // 放在导入前顺手做，比另起一个用户看不懂的按钮更合理；判据见
-            // RepositoryReclaimPlanner.PlanImportTemp，无歧义故不需要确认。
-            _reclaim.ReclaimStaleImportTemp(tempRoot);
+            // 确认导入时复用预览已解压好的目录；预览窗口开得太久、目录已被残留回收清掉时重新解压
+            var session = Session;
+            var reused = false;
+            if (session is { DryRun: false } && session.Extracted.Remove(archiveKey, out var previewDir)
+                && Directory.Exists(previewDir))
+            {
+                tempDir = previewDir;
+                reused = true;
+            }
+            var keepForCommit = false;
 
             try
             {
-                Directory.CreateDirectory(tempDir);
-
-                var extractionBudget = new ExtractionBudget(_maximumExtractedBytes);
-                if (!ArchiveExtractor.ExtractCompressedFile(filePath, tempDir, _logger, extractionBudget))
+                if (reused)
                 {
-                    results.Add(new PackageImportResult
-                    {
-                        Success = false,
-                        ErrorMessage = extractionBudget.IsExceeded ? "解压体积超过上限" : "解压失败"
-                    });
-                    return results;
+                    _logger.LogInformation("导入 {Archive}: 复用预览时解压的目录", archiveName);
                 }
-
-                // 处理嵌套压缩包
-                var nested = ArchiveExtractor.ProcessNestedArchives(
-                    tempDir, _logger, ArchiveExtractor.MaxNestingDepth, extractionBudget);
-                if (nested.StoppedBySizeLimit)
+                else
                 {
-                    results.Add(new PackageImportResult { Success = false, ErrorMessage = "解压体积超过上限" });
-                    return results;
-                }
-                CleanupArchives(tempDir);
-
-                // 收集解压产物。这里不再按 EngineProfile 的扩展名白名单过滤——
-                // 白名单只含 .pak/.ucas/.utoc/.json，会把插件型 MOD 的 .lua/.dll/.ini
-                // 整包丢掉且不留日志（实测 1194 个文件丢 1174 个）。
-                // 现改为黑名单：只排除调试符号、日志、系统垃圾与第三方可执行程序。
-                var allFiles = Directory.EnumerateFiles(tempDir, "*.*", SearchOption.AllDirectories).ToList();
-                var keptFiles = new List<string>();
-                var droppedCount = 0;
-                long droppedBytes = 0;
-                foreach (var candidate in allFiles)
-                {
-                    if (ArchiveImportPolicy.ShouldImport(candidate))
+                    // 先回收上次没能清掉的解压残留：本方法的 finally 会删自己的临时目录，但进程被强杀
+                    // （任务管理器结束进程/断电）时不会执行，几十 GB 的解压产物就永久留在仓库根下。
+                    // 放在导入前顺手做，比另起一个用户看不懂的按钮更合理；判据见
+                    // RepositoryReclaimPlanner.PlanImportTemp，无歧义故不需要确认。
+                    _reclaim.ReclaimStaleImportTemp(tempRoot);
+                    Directory.CreateDirectory(tempDir);
+                    if (!ExtractArchive(filePath, tempDir, results)) return results;
+                    if (session is { DryRun: true })
                     {
-                        keptFiles.Add(candidate);
-                    }
-                    else
-                    {
-                        droppedCount++;
-                        try { droppedBytes += new FileInfo(candidate).Length; } catch (IOException) { }
+                        session.Extracted[archiveKey] = tempDir;
+                        keepForCommit = true;
                     }
                 }
 
-                if (droppedCount > 0)
-                {
-                    // 每次排除都留痕：旧实现静默丢弃，用户与日志都无从察觉。
-                    _logger.LogInformation(
-                        "导入 {Archive}: 保留 {Kept} 个文件，按策略排除 {Dropped} 个（{Bytes} 字节）",
-                        archiveName, keptFiles.Count, droppedCount, droppedBytes);
-                }
-
-                if (keptFiles.Count == 0)
-                {
-                    results.Add(new PackageImportResult { Success = false, ErrorMessage = "压缩包中无可识别文件" });
-                    return results;
-                }
-
-                await ImportCollectedFilesAsync(keptFiles, tempDir, archiveName, filePath, targetRootPath, results);
+                await CollectExtractedAsync(filePath, tempDir, archiveName, targetRootPath, results);
             }
             catch (Exception ex)
             {
@@ -520,22 +635,95 @@ namespace UEModManager.Services
                 // 删不掉不阻断导入结果的返回（成品已经在仓库里了），但必须留痕：
                 // 此前这里是裸 catch{}，几十 GB 的解压产物默默留在磁盘上，日志里一个字都没有。
                 // 删不掉的会由下一次导入前的 ReclaimStaleImportTemp 回收。
-                try
+                // 试运行解压的目录留给确认导入复用（取消时由 ImportPreview.Dispose 删除）。
+                if (!keepForCommit)
                 {
-                    if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "删除解压临时目录失败，将在下次导入时回收: {Dir}", tempDir);
+                    try
+                    {
+                        if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "删除解压临时目录失败，将在下次导入时回收: {Dir}", tempDir);
+                    }
                 }
             }
 
             return results;
         }
 
+        /// <summary>解压压缩包（含嵌套压缩包）到临时目录；失败时往结果里写原因并返回 false。</summary>
+        private bool ExtractArchive(string filePath, string tempDir, List<PackageImportResult> results)
+        {
+            var extractionBudget = new ExtractionBudget(_maximumExtractedBytes);
+            if (!ArchiveExtractor.ExtractCompressedFile(filePath, tempDir, _logger, extractionBudget))
+            {
+                results.Add(new PackageImportResult
+                {
+                    Success = false,
+                    ErrorMessage = extractionBudget.IsExceeded ? "解压体积超过上限" : "解压失败"
+                });
+                return false;
+            }
+
+            // 处理嵌套压缩包
+            var nested = ArchiveExtractor.ProcessNestedArchives(
+                tempDir, _logger, ArchiveExtractor.MaxNestingDepth, extractionBudget);
+            if (nested.StoppedBySizeLimit)
+            {
+                results.Add(new PackageImportResult { Success = false, ErrorMessage = "解压体积超过上限" });
+                return false;
+            }
+            CleanupArchives(tempDir);
+            return true;
+        }
+
+        private async Task CollectExtractedAsync(
+            string filePath, string tempDir, string archiveName, string? targetRootPath, List<PackageImportResult> results)
+        {
+            // 收集解压产物。这里不再按 EngineProfile 的扩展名白名单过滤——
+            // 白名单只含 .pak/.ucas/.utoc/.json，会把插件型 MOD 的 .lua/.dll/.ini
+            // 整包丢掉且不留日志（实测 1194 个文件丢 1174 个）。
+            // 现改为黑名单：只排除调试符号、日志、系统垃圾与第三方可执行程序。
+            var allFiles = Directory.EnumerateFiles(tempDir, "*.*", SearchOption.AllDirectories).ToList();
+            var keptFiles = new List<string>();
+            var droppedCount = 0;
+            long droppedBytes = 0;
+            foreach (var candidate in allFiles)
+            {
+                if (ShouldImportExtracted(candidate))
+                {
+                    keptFiles.Add(candidate);
+                }
+                else
+                {
+                    droppedCount++;
+                    try { droppedBytes += new FileInfo(candidate).Length; } catch (IOException) { }
+                    NoteSkipped(tempDir, candidate, ExclusionReason(candidate));
+                }
+            }
+
+            if (droppedCount > 0)
+            {
+                // 每次排除都留痕：旧实现静默丢弃，用户与日志都无从察觉。
+                _logger.LogInformation(
+                    "导入 {Archive}: 保留 {Kept} 个文件，按策略排除 {Dropped} 个（{Bytes} 字节）",
+                    archiveName, keptFiles.Count, droppedCount, droppedBytes);
+            }
+
+            if (keptFiles.Count == 0)
+            {
+                results.Add(new PackageImportResult { Success = false, ErrorMessage = "压缩包中无可识别文件" });
+                return;
+            }
+
+            await ImportCollectedFilesAsync(keptFiles, tempDir, archiveName, filePath, targetRootPath, results);
+        }
+
         private Task<PackageImportResult> ImportFilesAsPackageAsync(
             string packageName, List<string> files, string tempDir, string sourcePath,
-            string? targetRootPath = null, bool keepDirectoryStructure = false, PackageKind? kindOverride = null)
+            string? targetRootPath = null, bool keepDirectoryStructure = false, PackageKind? kindOverride = null,
+            IReadOnlyDictionary<string, string>? installPaths = null)
         {
             return ImportWithCompensationAsync(packageName, async () =>
             {
@@ -549,7 +737,8 @@ namespace UEModManager.Services
                     Tags = new List<string> { DetectCategory(packageName) },
                     HostGameName = gameName,
                     ImportSourcePath = sourcePath,
-                    TargetRootPath = kind == PackageKind.Mod ? null : NormalizeTargetRootPath(targetRootPath),
+                    // RE 的非 MOD 载荷一律相对游戏根（natives/、reframework/ 自带位置），不接受另填的安装目录。
+                    TargetRootPath = kind == PackageKind.Mod || IsReEngine || IsGta5 ? null : NormalizeTargetRootPath(targetRootPath),
                     // 保留目录结构的导入（文件夹 / 压缩包整体导入的产物）：
                     // RelativeTargetPath 就是相对游戏根的安装位置，裸文件名即必须在游戏根。
                     // 部署时不得再套包目录，否则 UE4SS / CSharpLoader 的代理 DLL 会被关进子目录。
@@ -574,15 +763,38 @@ namespace UEModManager.Services
                     ? ArchiveTargetPathResolver.StripCommonPrefix(relativePaths, EngineConfig.InstallAnchors)
                     : string.Empty;
 
+                var patchStylePakOrdinal = 0;
                 foreach (var file in files)
                 {
                     var relativePath = keepDirectoryStructure
                         ? ArchiveTargetPathResolver.Resolve(file, tempDir, true, commonPrefix)
                         : IOPath.GetFileName(file);
+
+                    // 布局规则已经给出了相对游戏根的安装位置（GTA5），不再走通用推断
+                    if (installPaths != null)
+                    {
+                        if (!installPaths.TryGetValue(file, out var planned)) continue;
+                        relativePath = planned;
+                    }
+                    else if (IsReEngine)
+                    {
+                        if (keepDirectoryStructure)
+                        {
+                            // natives/、reframework/ 以外的层级是包装或选项名，按 RE 约定归位
+                            relativePath = ReEngineModLayout.ResolveInstallPath(relativePath);
+                            if (ReEngineModLayout.IsMetadata(relativePath)) continue;
+                        }
+                        else if (kind == PackageKind.Mod)
+                        {
+                            var ordinal = ReEngineModLayout.IsPatchStylePakName(relativePath) ? ++patchStylePakOrdinal : 0;
+                            relativePath = ReEngineModLayout.ResolvePakFileName(relativePath, packageName, ordinal);
+                        }
+                    }
+
                     relativePath = ArchiveTargetPathResolver.NormalizeGameRelativePath(relativePath);
                     if (string.IsNullOrWhiteSpace(relativePath)) continue;
 
-                    var (relPath, hash, size) = await _objectStore.StoreFileAsync(packageName, file, relativePath);
+                    var (relPath, hash, size) = await StoreAsync(packageName, file, relativePath);
                     if (!seenArtifacts.Add(relativePath + "\n" + hash)) continue;
 
                     totalSize += size;
@@ -628,8 +840,7 @@ namespace UEModManager.Services
                     package.PreviewImagePath = TryStorePreviewImage(packageName, preview);
                 }
 
-                await _repository.RegisterPackageAsync(package);
-                PackageImported?.Invoke(package);
+                await RegisterAsync(package);
 
                 return new PackageImportResult { Success = true, Package = package };
             });
@@ -651,26 +862,32 @@ namespace UEModManager.Services
                     Tags = new List<string> { DetectCategory(fileName) },
                     HostGameName = gameName,
                     ImportSourcePath = filePath,
-                    TargetRootPath = kind == PackageKind.Mod ? null : NormalizeTargetRootPath(targetRootPath),
+                    TargetRootPath = kind == PackageKind.Mod || IsReEngine ? null : NormalizeTargetRootPath(targetRootPath),
+                    // RE：裸文件的位置由布局规则给出（.lua → reframework/autorun/，dinput8.dll → 游戏根），
+                    // 不再套包目录 —— REFramework 不会去 <游戏根>/<包名>/ 里找脚本。
+                    PreservesInstallLayout = IsReEngine,
                 };
 
-                var (relPath, hash, size) = await _objectStore.StoreFileAsync(fileName, filePath);
+                var (relPath, hash, size) = await StoreAsync(fileName, filePath);
                 package.TotalSize = size;
                 package.ContentHash = hash;
+
+                var targetPath = IsReEngine
+                    ? ReEngineModLayout.ResolveInstallPath(IOPath.GetFileName(filePath))
+                    : IOPath.GetFileName(filePath);
 
                 package.Artifacts.Add(new PackageArtifact
                 {
                     PackageId = package.Id,
                     RelativeSourcePath = relPath,
-                    RelativeTargetPath = IOPath.GetFileName(filePath),
+                    RelativeTargetPath = targetPath,
                     FileName = IOPath.GetFileName(filePath),
                     FileSize = size,
                     FileHash = hash,
                     ArtifactType = DetectArtifactType(filePath),
                 });
 
-                await _repository.RegisterPackageAsync(package);
-                PackageImported?.Invoke(package);
+                await RegisterAsync(package);
 
                 return new PackageImportResult { Success = true, Package = package };
             });
@@ -705,9 +922,12 @@ namespace UEModManager.Services
         {
             var results = new List<PackageImportResult>();
 
-            var keptFiles = Directory.EnumerateFiles(folderPath, "*.*", SearchOption.AllDirectories)
-                .Where(ArchiveImportPolicy.ShouldImport)
-                .ToList();
+            var keptFiles = new List<string>();
+            foreach (var candidate in Directory.EnumerateFiles(folderPath, "*.*", SearchOption.AllDirectories))
+            {
+                if (ShouldImportExtracted(candidate)) keptFiles.Add(candidate);
+                else NoteSkipped(folderPath, candidate, ExclusionReason(candidate));
+            }
             if (keptFiles.Count == 0)
             {
                 results.Add(new PackageImportResult { Success = false, ErrorMessage = "文件夹中无可识别文件" });
@@ -743,6 +963,17 @@ namespace UEModManager.Services
             string? targetRootPath, List<PackageImportResult> results)
         {
             var usedPackageNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (IsGta5)
+            {
+                results.AddRange(await ImportGta5PackageAsync(keptFiles, rootDirectory, archiveName, sourcePath));
+                return;
+            }
+
+            if (IsReEngine && await ImportReEngineModRootsAsync(
+                    keptFiles, rootDirectory, archiveName, sourcePath, targetRootPath, usedPackageNames, results))
+                return;
+
             var units = ArchiveImportUnitResolver.Partition(keptFiles, rootDirectory);
             var multiUnit = units.Count > 1 || (units.Count == 1 && units[0].Name != ArchiveImportUnitResolver.RootUnitName);
 
@@ -780,6 +1011,341 @@ namespace UEModManager.Services
         }
 
         /// <summary>
+        /// RE 引擎按"MOD 根"切包（规则见 <see cref="ReEngineModLayout.PartitionModRoots"/>）：
+        /// 每个含 natives/、reframework/、.pak 或 modinfo.ini 的目录各成一个包，
+        /// Fluffy 多选项压缩包的每个选项因此是独立的包，玩家只启用想要的那个。
+        /// </summary>
+        /// <returns>找不到任何 MOD 根时返回 false，由调用方走通用切分（纯 .lua 脚本包等）。</returns>
+        private async Task<bool> ImportReEngineModRootsAsync(
+            List<string> keptFiles, string rootDirectory, string archiveName, string sourcePath,
+            string? targetRootPath, HashSet<string> usedPackageNames, List<PackageImportResult> results)
+        {
+            var roots = ReEngineModLayout.PartitionModRoots(keptFiles, rootDirectory, archiveName, ReadModInfo);
+            if (roots.Count == 0) return false;
+
+            var assigned = roots.SelectMany(r => r.Files).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var leftoverFiles = keptFiles.Where(f => !assigned.Contains(f) && !ReEngineModLayout.IsModInfoFile(f)).ToList();
+            foreach (var file in leftoverFiles)
+                NoteSkipped(rootDirectory, file, "不属于任何 MOD（不在含 natives、reframework 或 .pak 的文件夹里）");
+            var leftovers = leftoverFiles.Count;
+            _logger.LogInformation(
+                "导入 {Name}: 识别出 {Count} 个 RE MOD（{Roots}），{Leftovers} 个不属于任何 MOD 的文件不导入",
+                archiveName, roots.Count, string.Join(", ", roots.Select(r => r.Name)), leftovers);
+
+            foreach (var root in roots)
+            {
+                await ImportUnitAsync(root.Files, root.RootDirectory, root.Name, sourcePath,
+                    targetRootPath, usedPackageNames, results);
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// GTA5：一个压缩包 / 文件夹就是一个 MOD，整包做成一个保留安装布局的插件包。
+        ///
+        /// 不走通用切分：GTA5 的压缩包几乎总是"一个 MOD + 外面套几层包装目录"
+        /// （<c>Grand Theft Auto V/</c>、<c>MOD名 v1.2/</c>），按顶层目录切会把 ScriptHookV 的
+        /// <c>bin/</c> 与说明拆成两个包；位置也不能靠通用的锚点推断 —— <c>scripts/</c>、<c>lspdfr/</c>
+        /// 不在通用锚点表里，会被当成包装目录剥掉。
+        /// 一律定型为插件：mods/ 文件夹的 .rpf 副本按扩展名会被判成"配置"，
+        /// 而配置包同目标会被合并只部署一份，不适合整份 rpf。
+        ///
+        /// 第二期：压缩包里是 OIV（.oiv 文件，或解开的 assembly.xml + content/）就按 OIV 安装；
+        /// 带 dlc.rpf 的追加 DLC 放进 mods\update\x64\dlcpacks\ 并附一个"往 dlclist.xml 登记"的档案补丁。
+        /// </summary>
+        private async Task<List<PackageImportResult>> ImportGta5PackageAsync(
+            List<string> keptFiles, string rootDirectory, string archiveName, string sourcePath)
+        {
+            // 解开的 OIV：assembly.xml 旁边有 content/
+            var assembly = keptFiles.FirstOrDefault(f =>
+                string.Equals(IOPath.GetFileName(f), OivPackageParser.AssemblyFileName, StringComparison.OrdinalIgnoreCase)
+                && Directory.Exists(IOPath.Combine(IOPath.GetDirectoryName(f)!, OivPackageParser.ContentDirectory)));
+            if (assembly != null)
+                return [await ImportOivDirectoryAsync(IOPath.GetDirectoryName(assembly)!, archiveName, sourcePath)];
+
+            // 压缩包里装着 .oiv
+            var oivFiles = keptFiles.Where(f => IOPath.GetExtension(f).Equals(".oiv", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (oivFiles.Count > 0)
+            {
+                var oivResults = new List<PackageImportResult>();
+                foreach (var oiv in oivFiles)
+                    oivResults.Add(await ImportOivFileAsync(oiv, sourcePath));
+                return oivResults;
+            }
+
+            var relativeBySource = keptFiles.ToDictionary(
+                f => f,
+                f => IOPath.GetRelativePath(rootDirectory, f),
+                StringComparer.OrdinalIgnoreCase);
+            var plan = Gta5ModLayout.Plan(relativeBySource.Values.ToList(), archiveName);
+            if (plan.IsRejected)
+            {
+                _logger.LogInformation("拒收 GTA5 MOD {Name}: {Reason}", archiveName, plan.RejectionReason);
+                return [Gta5Rejected(archiveName, UiText.Get(plan.RejectionReason!))];
+            }
+
+            var sourceByRelative = relativeBySource.ToDictionary(p => p.Value, p => p.Key, StringComparer.OrdinalIgnoreCase);
+            var installPaths = plan.Files.ToDictionary(
+                f => sourceByRelative[f.SourceRelativePath], f => f.InstallPath, StringComparer.OrdinalIgnoreCase);
+            var files = installPaths.Keys.ToList();
+            foreach (var file in keptFiles.Where(f => !installPaths.ContainsKey(f)))
+                NoteSkipped(rootDirectory, file, "说明或预览图，不会装进游戏目录");
+
+            _logger.LogInformation("导入 GTA5 MOD {Name}: {Count} 个文件（{Skipped} 个说明/预览不部署），追加 DLC {Dlc}",
+                archiveName, files.Count, keptFiles.Count - files.Count, string.Join(", ", plan.DlcPacks));
+
+            var packageName = EnsureUniquePackageKey(archiveName);
+            if (plan.DlcPacks.Count == 0)
+            {
+                return
+                [
+                    await ImportFilesAsPackageAsync(
+                        packageName, files, rootDirectory, sourcePath, targetRootPath: null,
+                        keepDirectoryStructure: true, kindOverride: PackageKind.Plugin, installPaths: installPaths)
+                ];
+            }
+
+            // 追加 DLC：dlc.rpf 是普通文件；dlclist.xml 的登记做成 update.rpf 的补丁，部署时与其他 MOD 的登记合并
+            var patch = new Gta5ArchivePatch { Archive = Gta5ArchivePaths.UpdateArchive };
+            patch.Operations.AddRange(plan.DlcPacks.Select(Gta5PatchOperation.AddDlcPack));
+            return
+            [
+                await ImportGta5ComposedPackageAsync(packageName, sourcePath,
+                    installPaths.Select(p => (p.Key, p.Value)).ToList(),
+                    [(patch, (IReadOnlyDictionary<string, byte[]>)new Dictionary<string, byte[]>())])
+            ];
+        }
+
+        /// <summary>
+        /// GTA5 的单文件导入：压缩包走整包导入；.oiv 按 OIV 安装；dlc.rpf 按追加 DLC（DLC 名取所在文件夹名）；
+        /// 替换原版的 .rpf / 松散资源拒收；.asi / .dll 进游戏根，.cs / .vb 脚本进 scripts/。
+        /// </summary>
+        private async Task<List<PackageImportResult>> ImportGta5FileAsync(string filePath, string? targetRootPath)
+        {
+            var fileName = IOPath.GetFileName(filePath);
+            if (IOPath.GetExtension(filePath).Equals(".oiv", StringComparison.OrdinalIgnoreCase))
+                return [await ImportOivFileAsync(filePath, filePath)];
+
+            if (string.Equals(fileName, "dlc.rpf", StringComparison.OrdinalIgnoreCase))
+            {
+                var packDirectory = IOPath.GetDirectoryName(filePath) ?? string.Empty;
+                var root = IOPath.GetDirectoryName(packDirectory) ?? packDirectory;
+                var name = IOPath.GetFileName(packDirectory);
+                return await ImportGta5PackageAsync([filePath], root, string.IsNullOrEmpty(name) ? "addon" : name, filePath);
+            }
+
+            var rejection = Gta5ModLayout.ClassifySingleFileRejection(filePath);
+            if (rejection != null)
+            {
+                _logger.LogInformation("拒收 GTA5 文件 {Path}: {Reason}", filePath, rejection);
+                return [Gta5Rejected(fileName, UiText.Get(rejection))];
+            }
+
+            var kind = ImportFileKindClassifier.Classify(filePath, EngineConfig.DirectImportExtensions);
+            if (kind == ImportFileKind.Compressed)
+                return await ImportCompressedAsync(filePath, targetRootPath);
+
+            if (kind == ImportFileKind.NotAMod)
+            {
+                return
+                [
+                    new PackageImportResult
+                    {
+                        Success = false,
+                        ErrorMessage = UiText.Interpolate($"“{fileName}”不是 MOD 文件（说明、图片或网页），已跳过")
+                    }
+                ];
+            }
+
+            var directory = IOPath.GetDirectoryName(filePath) ?? string.Empty;
+            var packageName = EnsureUniquePackageKey(IOPath.GetFileNameWithoutExtension(filePath));
+            var installPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [filePath] = Gta5ModLayout.ResolveSingleFileInstallPath(filePath),
+            };
+            return
+            [
+                await ImportFilesAsPackageAsync(
+                    packageName, [filePath], directory, filePath, targetRootPath: null,
+                    keepDirectoryStructure: true, kindOverride: PackageKind.Plugin, installPaths: installPaths)
+            ];
+        }
+
+        private static PackageImportResult Gta5Rejected(string name, string reason)
+            => new() { Success = false, ErrorMessage = UiText.Interpolate($"“{name}”：{reason}") };
+
+        /// <summary>导入 .oiv 文件：解压到临时目录后按 OIV 目录导入。</summary>
+        private async Task<PackageImportResult> ImportOivFileAsync(string oivPath, string sourcePath)
+        {
+            _objectStore.EnsureInitialized();
+            var tempDir = IOPath.Combine(_objectStore.RepositoryRoot, ".import-tmp", $"oiv_{Guid.NewGuid():N}");
+            try
+            {
+                Directory.CreateDirectory(tempDir);
+                try
+                {
+                    // .NET 的 ExtractToDirectory 会拒绝解压到目标目录之外的条目（zip-slip）
+                    ZipFile.ExtractToDirectory(oivPath, tempDir);
+                }
+                catch (Exception ex) when (ex is InvalidDataException or IOException)
+                {
+                    return Gta5Rejected(IOPath.GetFileName(oivPath), UiText.Get("OIV 包不是有效的 zip 文件，可能已损坏"));
+                }
+                return await ImportOivDirectoryAsync(tempDir, IOPath.GetFileNameWithoutExtension(oivPath), sourcePath);
+            }
+            finally
+            {
+                try
+                {
+                    if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "删除 OIV 临时目录失败，将在下次导入时回收: {Dir}", tempDir);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 按 OIV 规范导入（规则见 <see cref="OivPackageParser"/>）：校验全部通过才入库，
+        /// 任何一条做不到就整包拒收并列出原因。档案外的文件按重定向后的位置落盘，
+        /// 档案内的修改做成补丁，部署时由合成器在 mods 里的副本上应用。
+        /// </summary>
+        private async Task<PackageImportResult> ImportOivDirectoryAsync(string oivRoot, string fallbackName, string sourcePath)
+        {
+            var assemblyPath = IOPath.Combine(oivRoot, OivPackageParser.AssemblyFileName);
+            if (!File.Exists(assemblyPath))
+                return Gta5Rejected(fallbackName, UiText.Get("OIV 包里没有 assembly.xml"));
+
+            var contentRoot = IOPath.Combine(oivRoot, OivPackageParser.ContentDirectory);
+            string ContentPath(string source) => PathSanitizer.SafeCombine(contentRoot, source.Replace('/', IOPath.DirectorySeparatorChar));
+
+            var plan = OivPackageParser.Parse(await File.ReadAllTextAsync(assemblyPath), source =>
+            {
+                try { return File.Exists(ContentPath(source)); }
+                catch (ArgumentException) { return false; }
+            });
+            if (!plan.IsValid)
+            {
+                _logger.LogInformation("拒收 OIV {Name}: {Errors}", plan.Name, string.Join(" | ", plan.Errors));
+                var reasons = string.Join("\n", plan.Errors.Take(8).Select(e => "• " + e));
+                if (plan.Errors.Count > 8) reasons += UiText.Interpolate($"\n… 共 {plan.Errors.Count} 处");
+                return Gta5Rejected(fallbackName, UiText.Interpolate($"这个 OIV 包有管理器做不到的操作，为避免装一半，整包没有导入：\n{reasons}"));
+            }
+
+            var patches = new List<(Gta5ArchivePatch Patch, IReadOnlyDictionary<string, byte[]> Payloads)>();
+            foreach (var patch in plan.Patches)
+            {
+                var payloads = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+                foreach (var id in PayloadIds(patch.Operations))
+                    payloads[id] = await File.ReadAllBytesAsync(ContentPath(id));
+                patches.Add((patch, payloads));
+            }
+
+            var displayName = string.IsNullOrWhiteSpace(plan.Name) || plan.Name == "OIV" ? fallbackName : plan.Name;
+            var packageName = EnsureUniquePackageKey(PathSanitizer.SanitizeSegment(displayName));
+            _logger.LogInformation("导入 OIV {Name}: {Files} 个文件，{Archives} 个档案补丁", displayName, plan.Files.Count, patches.Count);
+            return await ImportGta5ComposedPackageAsync(packageName, sourcePath,
+                plan.Files.Select(f => (ContentPath(f.Source), f.Target)).ToList(), patches);
+
+            static IEnumerable<string> PayloadIds(IEnumerable<Gta5PatchOperation> operations)
+                => operations.SelectMany(op => op.Kind == "archive"
+                        ? PayloadIds(op.Operations ?? [])
+                        : op.Payload != null ? [op.Payload] : Array.Empty<string>())
+                    .Distinct(StringComparer.Ordinal);
+        }
+
+        /// <summary>
+        /// 入库一个"普通文件 + 档案补丁"的 GTA5 包：补丁存成 <c>&lt;目标&gt;.gta5patch</c>，
+        /// Artifact 的目标就是 mods 里的档案（如 <c>mods\update\update.rpf</c>），部署视图据此合成。
+        /// </summary>
+        private Task<PackageImportResult> ImportGta5ComposedPackageAsync(
+            string packageName, string sourcePath,
+            IReadOnlyList<(string Source, string Target)> files,
+            IReadOnlyList<(Gta5ArchivePatch Patch, IReadOnlyDictionary<string, byte[]> Payloads)> patches)
+        {
+            return ImportWithCompensationAsync(packageName, async () =>
+            {
+                var package = new Package
+                {
+                    PackageKey = packageName,
+                    DisplayName = packageName,
+                    Kind = PackageKind.Plugin,
+                    Tags = new List<string> { DetectCategory(packageName) },
+                    HostGameName = _gameConfig.CurrentGameName ?? "Unknown",
+                    ImportSourcePath = sourcePath,
+                    TargetRootPath = null,
+                    PreservesInstallLayout = true,
+                };
+
+                long total = 0;
+                var hashed = new List<string>();
+                foreach (var (source, target) in files)
+                {
+                    var relative = ArchiveTargetPathResolver.NormalizeGameRelativePath(target);
+                    if (string.IsNullOrWhiteSpace(relative)) continue;
+                    var (relPath, hash, size) = await StoreAsync(packageName, source, relative);
+                    total += size;
+                    hashed.Add(source);
+                    package.Artifacts.Add(new PackageArtifact
+                    {
+                        PackageId = package.Id, RelativeSourcePath = relPath, RelativeTargetPath = relative,
+                        FileName = IOPath.GetFileName(source), FileSize = size, FileHash = hash,
+                        ArtifactType = DetectArtifactType(source),
+                    });
+                }
+
+                var temp = IOPath.Combine(_objectStore.RepositoryRoot, ".import-tmp", $"patch_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(temp);
+                try
+                {
+                    foreach (var (patch, payloads) in patches)
+                    {
+                        var target = ArchiveTargetPathResolver.NormalizeGameRelativePath(patch.ModsTarget);
+                        var bundle = IOPath.Combine(temp, Guid.NewGuid().ToString("N") + Gta5PatchBundle.Extension);
+                        await File.WriteAllBytesAsync(bundle, Gta5PatchBundle.Write(patch, payloads));
+                        var (relPath, hash, size) = await StoreAsync(
+                            packageName, bundle, target + Gta5PatchBundle.Extension);
+                        total += size;
+                        hashed.Add(bundle);
+                        package.Artifacts.Add(new PackageArtifact
+                        {
+                            PackageId = package.Id, RelativeSourcePath = relPath, RelativeTargetPath = target,
+                            FileName = IOPath.GetFileName(target) + Gta5PatchBundle.Extension, FileSize = size, FileHash = hash,
+                            ArtifactType = ArtifactType.PluginFile,
+                        });
+                    }
+
+                    package.TotalSize = total;
+                    if (hashed.Count > 0) package.ContentHash = await ObjectStore.ComputeContentHashAsync(hashed);
+                }
+                finally
+                {
+                    try { Directory.Delete(temp, true); } catch (IOException) { }
+                }
+
+                if (package.Artifacts.Count == 0)
+                    return new PackageImportResult { Success = false, ErrorMessage = UiText.Get("没有可安装的内容") };
+
+                await RegisterAsync(package);
+                return new PackageImportResult { Success = true, Package = package };
+            });
+        }
+
+        private string? ReadModInfo(string path)
+        {
+            try
+            {
+                return File.ReadAllText(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "读取 modinfo.ini 失败，改用目录名命名: {Path}", path);
+                return null;
+            }
+        }
+
+        /// <summary>
         /// 导入单个单元（一个 MOD 文件夹的全部文件）。
         /// </summary>
         private async Task ImportUnitAsync(
@@ -810,16 +1376,36 @@ namespace UEModManager.Services
             // "这一层是包装还是安装位置"用的是同一套词汇。
             var wrapped = topLevelDirectories.Count == 1
                 && !ArchiveTargetPathResolver.IsInstallAnchor(topLevelDirectories[0], EngineConfig.InstallAnchors);
+            // REFramework 的 reframework_revision.txt 是版本标记，不是说明：
+            // 丢掉它就再也判断不出装的是哪一版、要不要更新。
             var attachments = unitFiles
                 .Where(f => SharedComponentClassifier.IsAttachment(
                     Path.GetRelativePath(rootDirectory, f), wrapped))
+                .Where(f => !(IsReEngine && string.Equals(Path.GetFileName(f),
+                    Loaders.REFrameworkLoader.RevisionFileName, StringComparison.OrdinalIgnoreCase)))
                 .ToList();
             if (attachments.Count > 0)
             {
                 var dropped = attachments.Sum(f => { try { return new FileInfo(f).Length; } catch (IOException) { return 0L; } });
                 _logger.LogInformation("导入 {Unit}: 跳过 {Count} 个说明文件（{Bytes} 字节）",
                     unitName, attachments.Count, dropped);
+                foreach (var attachment in attachments)
+                    NoteSkipped(rootDirectory, attachment, "说明文件，不会装进游戏目录");
                 unitFiles = unitFiles.Except(attachments, StringComparer.OrdinalIgnoreCase).ToList();
+                if (unitFiles.Count == 0) return;
+            }
+
+            if (IsReEngine)
+            {
+                // modinfo.ini 与预览图不部署；必须在分组前剔掉，
+                // 否则它们会作为"没被认领的载荷"另成一个装不出任何文件的空包。
+                var metadata = unitFiles
+                    .Where(f => ReEngineModLayout.IsMetadata(
+                        ReEngineModLayout.ResolveInstallPath(Path.GetRelativePath(rootDirectory, f))))
+                    .ToList();
+                foreach (var file in metadata)
+                    NoteSkipped(rootDirectory, file, "MOD 信息或预览图，不会装进游戏目录");
+                unitFiles = unitFiles.Except(metadata, StringComparer.OrdinalIgnoreCase).ToList();
                 if (unitFiles.Count == 0) return;
             }
 
@@ -836,16 +1422,21 @@ namespace UEModManager.Services
                 return;
             }
 
-            var groups = ModFileGrouper.SplitByImportScope(modFiles, rootDirectory)
-                .SelectMany(scope => GroupModFilesByPrefix(scope)
-                    .Where(g => g.Value.Count > 0)
-                    .Select(g => new KeyValuePair<string, List<string>>(g.Key, g.Value)))
-                .ToList();
+            var groups = IsReEngine
+                ? GroupReEnginePaks(modFiles, unitName)
+                : ModFileGrouper.SplitByImportScope(modFiles, rootDirectory)
+                    .SelectMany(scope => GroupModFilesByPrefix(scope)
+                        .Where(g => g.Value.Count > 0)
+                        .Select(g => new KeyValuePair<string, List<string>>(g.Key, g.Value)))
+                    .ToList();
 
             var index = 1;
             foreach (var group in groups)
             {
-                var packageName = DetermineGroupName(group.Value) ?? group.Key ?? $"{unitName}_{index}";
+                // RE 的 pak 名常是 re_chunk_000.pak.patch_002.pak，拿它当包名毫无意义；
+                // 单元（MOD 根）名才是 MOD 的真名。
+                var packageName = (IsReEngine && groups.Count == 1 ? unitName : null)
+                    ?? DetermineGroupName(group.Value) ?? group.Key ?? $"{unitName}_{index}";
                 packageName = EnsureUniquePackageName(packageName, usedPackageNames);
 
                 results.Add(await ImportFilesAsPackageAsync(
@@ -869,9 +1460,41 @@ namespace UEModManager.Services
             }
         }
 
+        /// <summary>
+        /// RE 的 pak 分组：同一个 MOD 根里的 pak 就是同一个 MOD。
+        ///
+        /// 不能用通用的按基础名分组：它按 UE 习惯剥 <c>_数字</c> 后缀，
+        /// <c>re_chunk_000.pak.patch_001.pak</c> 与 <c>…patch_002.pak</c> 都变成 <c>re_chunk_000.pak.patch</c>，
+        /// 两个不相干的 MOD 被并进同一个包。只有一个根里平铺了多个"有自己名字"的 pak
+        /// （合集包）才按文件拆开。
+        /// </summary>
+        private static List<KeyValuePair<string, List<string>>> GroupReEnginePaks(List<string> paks, string unitName)
+        {
+            var named = paks.Where(p => !ReEngineModLayout.IsPatchStylePakName(p)).ToList();
+            if (named.Count <= 1)
+                return [new(unitName, paks)];
+
+            var groups = named
+                .Select(p => new KeyValuePair<string, List<string>>(IOPath.GetFileNameWithoutExtension(p), [p]))
+                .ToList();
+            var patchStyle = paks.Except(named).ToList();
+            if (patchStyle.Count > 0)
+                groups.Add(new(unitName, patchStyle));
+            return groups;
+        }
+
         /// <summary>非 MOD 载荷的包类型，规则见 <see cref="PackageKindDetector.ClassifyPayload"/>。</summary>
-        private static PackageKind KindForPayload(IReadOnlyList<string> files)
-            => PackageKindDetector.ClassifyPayload(files);
+        /// <remarks>
+        /// RE 引擎的 natives / reframework 载荷归为插件：它们由 REFramework 加载，
+        /// 按扩展名会被判成"配置"（.tex/.mesh 不是插件扩展名），玩家看到一套服装标着"配置"会困惑。
+        /// 部署方式两者一样（保留安装布局、落在游戏根）。
+        /// </remarks>
+        private PackageKind KindForPayload(IReadOnlyList<string> files)
+            => IsReEngine && files.Any(f => f.Split(IOPath.DirectorySeparatorChar, IOPath.AltDirectorySeparatorChar)
+                   .Any(seg => seg.Equals(ReEngineModLayout.NativesDirectory, StringComparison.OrdinalIgnoreCase)
+                               || seg.Equals(ReEngineModLayout.REFrameworkDirectory, StringComparison.OrdinalIgnoreCase)))
+                ? PackageKind.Plugin
+                : PackageKindDetector.ClassifyPayload(files);
 
         // ─── 类型检测 ───
 
@@ -948,7 +1571,8 @@ namespace UEModManager.Services
         /// 另外仓库根是跨游戏共享的，而索引是按游戏分的，只查索引还会撞上别的游戏的包目录。
         /// </summary>
         private bool IsPackageKeyTaken(string packageKey)
-            => _repository.Exists(packageKey) || _objectStore.PackageDirectoryExists(packageKey);
+            => _repository.Exists(packageKey) || _objectStore.PackageDirectoryExists(packageKey)
+               || Session?.ReservedKeys.Contains(packageKey) == true;
 
         /// <summary>
         /// 用序号后缀避开已被占用的包键。
@@ -1021,7 +1645,10 @@ namespace UEModManager.Services
             var own = artifacts.Select(a => a.FileHash).OrderBy(h => h, StringComparer.Ordinal).ToList();
             if (own.Count == 0) return null;
 
-            foreach (var candidate in _repository.GetAllPackages())
+            var candidates = Session?.DryRun == true
+                ? _repository.GetAllPackages().Concat(Session.Registered)
+                : _repository.GetAllPackages();
+            foreach (var candidate in candidates)
             {
                 if (string.Equals(candidate.PackageKey, packageKey, StringComparison.OrdinalIgnoreCase)) continue;
                 if (candidate.PackageKey.StartsWith(packageKey + "_", StringComparison.OrdinalIgnoreCase)) continue;
@@ -1042,6 +1669,8 @@ namespace UEModManager.Services
         /// <summary>只删本次导入自己创建、且最终没能登记成功的包目录。</summary>
         private void CleanupPartialImport(string packageKey, bool directoryPreexisted)
         {
+            if (Session?.DryRun == true) return; // 试运行没写过仓库
+
             if (_repository.Exists(packageKey))
             {
                 // 已经进了索引，说明失败发生在注册之后（如事件回调）：删目录只会制造索引与磁盘不一致
@@ -1107,6 +1736,7 @@ namespace UEModManager.Services
         {
             try
             {
+                if (Session?.DryRun == true) return null;
                 return _objectStore.StorePreviewImage(packageKey, sourceImagePath);
             }
             catch (Exception ex)
