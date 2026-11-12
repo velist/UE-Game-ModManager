@@ -95,8 +95,8 @@
                     <ComboBoxItem Content="Decima"/>
                     <ComboBoxItem Content="{loc:Text &#x27;暗黑 4 引擎 (Diablo 4)&#x27;}"/>
                     <ComboBoxItem Content="RAGE (GTA5)"/>
-                    <ComboBoxItem Content="REDengine (赛博朋克2077)"/>
-                    <ComboBoxItem Content="Creation Engine (上古卷轴5)"/>
+                    <ComboBoxItem Content="{loc:Text &#x27;REDengine (赛博朋克2077)&#x27;}"/>
+                    <ComboBoxItem Content="{loc:Text &#x27;Creation Engine (上古卷轴5)&#x27;}"/>
                 </ComboBox>
                 <TextBlock x:Name="EngineDetectionHint" FontSize="11"
                            Foreground="{StaticResource Text500Brush}" Margin="2,4,0,0"

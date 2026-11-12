@@ -115,9 +115,6 @@ namespace UEModManager.Services
         private bool ShouldImportExtracted(string filePath)
             => IsGta5 ? Gta5ModLayout.ShouldImport(filePath) : ArchiveImportPolicy.ShouldImport(filePath);
 
-        /// <summary>当前游戏按游戏根布局导入：文件落点由导入规则决定，不需要玩家填安装目录。</summary>
-        public bool UsesGameRootLayout => EngineConfig.RootLayout != null;
-
         // ─── 主导入入口 ───
 
         /// <summary>
@@ -734,10 +731,11 @@ namespace UEModManager.Services
         private Task<PackageImportResult> ImportFilesAsPackageAsync(
             string packageName, List<string> files, string tempDir, string sourcePath,
             string? targetRootPath = null, bool keepDirectoryStructure = false, PackageKind? kindOverride = null,
-            // A（RE/GTA5 布局）的显式安装位置表：不在表里的文件跳过；B（游戏根布局）的每个文件的目标路径表。
-            // 语义略有不同（前者"未列出即不部署"，后者覆盖全部文件），因此保留两个参数，调用方只会传其中之一。
-            IReadOnlyDictionary<string, string>? installPaths = null,
-            IReadOnlyDictionary<string, string>? explicitTargets = null)
+            // 布局规则给出的"相对游戏根的安装位置"表（文件 → 目标相对路径），由两类布局共用：
+            // GTA5（Gta5ModLayout.Plan）与按游戏根布局导入的游戏（RootLayoutImportPlanner）。
+            // 两边传进来的 files 都取自表的键（GTA5 的说明/预览图在调用前已经剔掉），表里查不到的文件不落位。
+            // 非 null 时逐文件按此表落位，连 MOD 包也相对游戏根、不再套包目录。
+            IReadOnlyDictionary<string, string>? targetPaths = null)
         {
             return ImportWithCompensationAsync(packageName, async () =>
             {
@@ -751,14 +749,15 @@ namespace UEModManager.Services
                     Tags = new List<string> { DetectCategory(packageName) },
                     HostGameName = gameName,
                     ImportSourcePath = sourcePath,
-                    // RE 的非 MOD 载荷一律相对游戏根（natives/、reframework/ 自带位置），不接受另填的安装目录。
-                    TargetRootPath = kind == PackageKind.Mod || IsReEngine || IsGta5 || explicitTargets != null
+                    // 安装位置由布局规则决定的引擎（RE 的 natives/、reframework/ 自带位置，GTA5 与游戏根布局同理），
+                    // 非 MOD 载荷一律相对游戏根，不采用另填的安装目录 —— 与导入确认框"不问安装目录"读的是同一个判据。
+                    TargetRootPath = kind == PackageKind.Mod || EngineConfig.LayoutDecidesInstallPath || targetPaths != null
                         ? null : NormalizeTargetRootPath(targetRootPath),
                     // 保留目录结构的导入（文件夹 / 压缩包整体导入的产物）：
                     // RelativeTargetPath 就是相对游戏根的安装位置，裸文件名即必须在游戏根。
                     // 部署时不得再套包目录，否则 UE4SS / CSharpLoader 的代理 DLL 会被关进子目录。
-                    // 游戏根布局导入（explicitTargets）同理，连 MOD 包也相对游戏根。
-                    PreservesInstallLayout = keepDirectoryStructure || explicitTargets != null,
+                    // 游戏根布局导入（targetPaths）同理，连 MOD 包也相对游戏根。
+                    PreservesInstallLayout = keepDirectoryStructure || targetPaths != null,
                 };
 
                 long totalSize = 0;
@@ -782,33 +781,34 @@ namespace UEModManager.Services
                 var patchStylePakOrdinal = 0;
                 foreach (var file in files)
                 {
-                    var relativePath = explicitTargets != null
-                        ? explicitTargets[file]
-                        : keepDirectoryStructure
+                    string relativePath;
+                    if (targetPaths != null)
+                    {
+                        // 布局规则已经给出了相对游戏根的安装位置，不再走通用推断，也不套 RE 的布局规则。
+                        if (!targetPaths.TryGetValue(file, out var planned)) continue;
+                        relativePath = planned;
+                    }
+                    else
+                    {
+                        relativePath = keepDirectoryStructure
                             ? ArchiveTargetPathResolver.Resolve(file, tempDir, true, commonPrefix)
                             : IOPath.GetFileName(file);
 
-                    // 布局规则已经给出了相对游戏根的安装位置（GTA5），不再走通用推断
-                    if (installPaths != null)
-                    {
-                        if (!installPaths.TryGetValue(file, out var planned)) continue;
-                        relativePath = planned;
-                    }
-                    else if (IsReEngine)
-                    {
-                        if (keepDirectoryStructure)
+                        if (IsReEngine)
                         {
-                            // natives/、reframework/ 以外的层级是包装或选项名，按 RE 约定归位
-                            relativePath = ReEngineModLayout.ResolveInstallPath(relativePath);
-                            if (ReEngineModLayout.IsMetadata(relativePath)) continue;
-                        }
-                        else if (kind == PackageKind.Mod)
-                        {
-                            var ordinal = ReEngineModLayout.IsPatchStylePakName(relativePath) ? ++patchStylePakOrdinal : 0;
-                            relativePath = ReEngineModLayout.ResolvePakFileName(relativePath, packageName, ordinal);
+                            if (keepDirectoryStructure)
+                            {
+                                // natives/、reframework/ 以外的层级是包装或选项名，按 RE 约定归位
+                                relativePath = ReEngineModLayout.ResolveInstallPath(relativePath);
+                                if (ReEngineModLayout.IsMetadata(relativePath)) continue;
+                            }
+                            else if (kind == PackageKind.Mod)
+                            {
+                                var ordinal = ReEngineModLayout.IsPatchStylePakName(relativePath) ? ++patchStylePakOrdinal : 0;
+                                relativePath = ReEngineModLayout.ResolvePakFileName(relativePath, packageName, ordinal);
+                            }
                         }
                     }
-
 
                     relativePath = ArchiveTargetPathResolver.NormalizeGameRelativePath(relativePath);
                     if (string.IsNullOrWhiteSpace(relativePath)) continue;
@@ -1126,7 +1126,7 @@ namespace UEModManager.Services
                 [
                     await ImportFilesAsPackageAsync(
                         packageName, files, rootDirectory, sourcePath, targetRootPath: null,
-                        keepDirectoryStructure: true, kindOverride: PackageKind.Plugin, installPaths: installPaths)
+                        keepDirectoryStructure: true, kindOverride: PackageKind.Plugin, targetPaths: installPaths)
                 ];
             }
 
@@ -1192,7 +1192,7 @@ namespace UEModManager.Services
             [
                 await ImportFilesAsPackageAsync(
                     packageName, [filePath], directory, filePath, targetRootPath: null,
-                    keepDirectoryStructure: true, kindOverride: PackageKind.Plugin, installPaths: installPaths)
+                    keepDirectoryStructure: true, kindOverride: PackageKind.Plugin, targetPaths: installPaths)
             ];
         }
 
@@ -1549,7 +1549,7 @@ namespace UEModManager.Services
                 StringComparer.OrdinalIgnoreCase);
             results.Add(await ImportFilesAsPackageAsync(
                 EnsureUniquePackageKey(name), [.. targets.Keys], rootDirectory, sourcePath,
-                kindOverride: plan.Kind, explicitTargets: targets));
+                kindOverride: plan.Kind, targetPaths: targets));
         }
 
         /// <summary>非 MOD 载荷的包类型，规则见 <see cref="PackageKindDetector.ClassifyPayload"/>。</summary>

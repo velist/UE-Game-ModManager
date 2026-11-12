@@ -122,12 +122,11 @@ namespace UEModManager.Views
 
         /// <summary>
         /// 安装位置由导入规则决定，玩家不必填安装目录。
-        /// 两条来源合并成一个判据：游戏根布局（上古卷轴5 / 赛博朋克2077，由 <c>RootLayout</c> 数据驱动）
-        /// 与 RE / RAGE 的固定布局（RE 的 natives/、reframework/ 与 GTA5 的 Gta5ModLayout，
-        /// 由 ReEngineModLayout / Gta5ModLayout 定位，档案里没有 RootLayout 字段）。
+        /// 判据在引擎档案里（<see cref="EngineProfile.LayoutDecidesInstallPath"/>）：按游戏根布局导入的游戏
+        /// （上古卷轴5 / 赛博朋克2077）与自带布局规则的引擎（RE 的 natives/、reframework/，GTA5 的 Gta5ModLayout）。
+        /// 这里不要按引擎枚举判断：导入服务读的是同一个值，界面再列一份名单迟早和它对不上。
         /// </summary>
-        private bool LayoutDecidesTargetPath => _importService.UsesGameRootLayout
-            || _gameConfig.CurrentEngineType is EngineType.REEngine or EngineType.RageEngine;
+        private bool LayoutDecidesTargetPath => _gameConfig.CurrentEngineProfile.LayoutDecidesInstallPath;
 
         private void UpdateTargetPathPanel()
         {

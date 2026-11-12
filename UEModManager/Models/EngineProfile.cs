@@ -105,6 +105,22 @@ namespace UEModManager.Models
         public RootLayoutRules? RootLayout { get; init; }
 
         /// <summary>
+        /// 本引擎的安装位置由它自己的布局规则算出（RE 的 <c>ReEngineModLayout</c>、GTA5 的 <c>Gta5ModLayout</c>）：
+        /// 每个文件相对游戏根的位置都是规则给的，导入时不向玩家要安装目录，填了也不采用。
+        ///
+        /// 不能借 <see cref="RootLayout"/> 表达：它非 null 还会把整条导入分流到
+        /// <see cref="RootLayoutImportPlanner"/>，等于给这两个引擎换了一套路径规划。
+        /// 想知道"要不要填安装目录"请读 <see cref="LayoutDecidesInstallPath"/>，不要再按引擎枚举判断。
+        /// </summary>
+        public bool HasOwnInstallLayout { get; init; }
+
+        /// <summary>
+        /// 安装位置由导入规则决定（引擎自带布局规则，或按游戏根布局导入），玩家不必填安装目录。
+        /// 导入确认框据此不显示"安装目录"，导入服务据此不采用传进来的安装目录 —— 两边读的是同一个值。
+        /// </summary>
+        public bool LayoutDecidesInstallPath => HasOwnInstallLayout || RootLayout != null;
+
+        /// <summary>
         /// 游戏主程序相对游戏根的位置（如 2077 的 <c>bin/x64/Cyberpunk2077.exe</c>）。
         /// 给出时"游戏路径"记的是游戏根而不是 exe 所在目录。
         /// </summary>
@@ -230,7 +246,8 @@ namespace UEModManager.Models
                 // 不用改名、不用排号，游戏更新新增官方补丁也不会被 MOD 顶掉。
                 DefaultModPathPatterns = new[] { UEModManager.Services.Import.ReEngineModLayout.PakModsDirectory },
                 ConflictStrategy = ConflictStrategy.FilePath,
-                GroupPriorityExtensions = new[] { ".pak" }
+                GroupPriorityExtensions = new[] { ".pak" },
+                HasOwnInstallLayout = true
             },
 
             [EngineType.Godot] = new EngineProfile
@@ -288,7 +305,8 @@ namespace UEModManager.Models
                 DefaultModPathPatterns = new[] { UEModManager.Services.Import.Gta5ModLayout.ModsDirectory },
                 ConflictStrategy = ConflictStrategy.FilePath,
                 SharedComponentRules = Gta5SharedComponentRules,
-                GroupPriorityExtensions = new[] { ".asi", ".dll" }
+                GroupPriorityExtensions = new[] { ".asi", ".dll" },
+                HasOwnInstallLayout = true
             },
 
             [EngineType.REDengine] = new EngineProfile

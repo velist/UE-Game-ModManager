@@ -128,6 +128,35 @@ public sealed class LanguageIntegrationTests : IDisposable
         });
     }
 
+    [Fact]
+    public void EngineChoicesNameTheGameInBothLanguages()
+    {
+        // The engine list hints at a game players know ("REDengine (赛博朋克2077)"). Those hints were
+        // hard-coded Chinese, so the English interface kept showing Chinese in the list.
+        ThemeResourceLoader.RunOnSta(() =>
+        {
+            LanguageManager.SetEnglish(false);
+            var window = ViewResourceLoader.Load(AppSource, "Views/AddCustomGameDialog.xaml");
+            try
+            {
+                var choices = Control<ComboBox>(window, "EngineTypeComboBox");
+                string[] Labels() => choices.Items.OfType<ComboBoxItem>()
+                    .Select(item => item.Content?.ToString() ?? string.Empty).ToArray();
+
+                Assert.Contains("REDengine (赛博朋克2077)", Labels());
+                Assert.Contains("Creation Engine (上古卷轴5)", Labels());
+
+                LanguageManager.SetEnglish(true);
+                ViewResourceLoader.Layout(window);
+                Assert.All(Labels(), AssertEnglish);
+                Assert.Contains("REDengine (Cyberpunk 2077)", Labels());
+                Assert.Contains("Creation Engine (Skyrim)", Labels());
+            }
+            finally { window.Close(); }
+            return true;
+        });
+    }
+
     [Theory]
     [InlineData("ModsCardView", "服装", "Outfits")]
     [InlineData("ModsListView", "未分类", "Uncategorized")]

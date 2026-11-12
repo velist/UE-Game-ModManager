@@ -101,6 +101,46 @@ public sealed class EngineLoosePayloadImportTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// 安装位置由布局规则决定的引擎，另填的安装目录不该被采用。
+    ///
+    /// 导入确认框对这些引擎不显示"安装目录"，但服务这一头也得自己守住：别的入口带进来的目录
+    /// 一旦被采用，reframework/ 会整个挪到「目录/reframework/…」，REFramework 永远读不到。
+    /// 判据是引擎档案的 <see cref="EngineProfile.LayoutDecidesInstallPath"/>，与确认框读的是同一个值。
+    /// </summary>
+    [Fact]
+    public async Task RE的插件载荷不采用另填的安装目录()
+    {
+        var fixture = await Fixture.CreateAsync(Path.Combine(_root, "re-dir"), "生化危机9");
+        var folder = Path.Combine(_root, "re-dir-downloads", "MyPlugin");
+        WriteFile(Path.Combine(folder, "reframework", "plugins"), "MyPlugin.dll", "MZ");
+
+        var result = Assert.Single(await fixture.Imports.ImportAsync([folder], "Binaries/Win64"));
+
+        Assert.True(result.Success, result.ErrorMessage);
+        var package = result.Package!;
+        Assert.Equal(PackageKind.Plugin, package.Kind);
+        Assert.Null(package.TargetRootPath);
+        Assert.Equal("reframework/plugins/MyPlugin.dll",
+            Assert.Single(package.Artifacts).RelativeTargetPath.Replace('\\', '/'));
+    }
+
+    [Fact]
+    public async Task UE的插件载荷照旧装进另填的安装目录()
+    {
+        // 对照组：没有布局规则替玩家决定位置的引擎，填的目录必须原样生效。
+        var fixture = await Fixture.CreateAsync(Path.Combine(_root, "ue-dir"), "黑神话·悟空");
+        var folder = Path.Combine(_root, "ue-dir-downloads", "MyPlugin");
+        WriteFile(Path.Combine(folder, "ue4ss", "Mods", "MyPlugin", "Scripts"), "main.lua", "-- script");
+
+        var result = Assert.Single(await fixture.Imports.ImportAsync([folder], "Binaries/Win64"));
+
+        Assert.True(result.Success, result.ErrorMessage);
+        var package = result.Package!;
+        Assert.Equal(PackageKind.Plugin, package.Kind);
+        Assert.Equal("Binaries/Win64", package.TargetRootPath?.Replace('\\', '/'));
+    }
+
     public void Dispose()
     {
         try { if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true); }
