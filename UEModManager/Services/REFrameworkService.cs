@@ -105,7 +105,7 @@ namespace UEModManager.Services
         public async Task<string> DownloadAsync(
             REFrameworkRelease release, IProgress<double>? progress, CancellationToken cancellationToken = default)
         {
-            var dir = Path.Combine(Path.GetTempPath(), "UEModManager", "REFramework", Guid.NewGuid().ToString("N"));
+            var dir = Path.Combine(DownloadRoot, Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
             var target = Path.Combine(dir, $"REFramework {release.DisplayVersion}.zip");
 
@@ -242,6 +242,31 @@ namespace UEModManager.Services
         {
             try { if (File.Exists(path)) File.Delete(path); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+
+        /// <summary>下载落脚处：系统临时目录下本程序自己的一块。</summary>
+        private static string DownloadRoot => Path.Combine(Path.GetTempPath(), "UEModManager", "REFramework");
+
+        /// <summary>
+        /// 安装完（或装失败）后丢掉下载下来的压缩包。此前装完就不管了，
+        /// 每装/更新一次 REFramework 就在系统盘的临时目录里多留一份。
+        /// 只删 <see cref="DownloadRoot"/> 下面的东西——传进来别处的路径一概不动。
+        /// </summary>
+        public void DiscardDownload(string? archivePath)
+        {
+            if (string.IsNullOrWhiteSpace(archivePath)) return;
+            try
+            {
+                var dir = Path.GetDirectoryName(Path.GetFullPath(archivePath));
+                var root = Path.GetFullPath(DownloadRoot);
+                if (dir == null
+                    || !string.Equals(Path.GetDirectoryName(dir), root, StringComparison.OrdinalIgnoreCase)) return;
+                TryDeleteDirectory(dir);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                _logger.LogDebug(ex, "清理下载临时目录失败: {Path}", archivePath);
+            }
         }
 
         private void TryDeleteDirectory(string dir)

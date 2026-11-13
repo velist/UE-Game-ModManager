@@ -226,7 +226,16 @@ namespace UEModManager
 
                 LoaderStatusNotes.Text = UiText.Get("正在安装...");
                 var replaced = update ? service.FindManagedPackage()?.PackageKey : null;
-                var result = await _vm.InstallLoaderPackageAsync(archive, replaced);
+                OperationResult result;
+                try
+                {
+                    result = await _vm.InstallLoaderPackageAsync(archive, replaced);
+                }
+                finally
+                {
+                    // 包已导进仓库（或导入失败），下载的那份不再需要，别留在系统盘的临时目录里。
+                    service.DiscardDownload(archive);
+                }
                 if (!result.Success)
                 {
                     CyberMessageBox.Show(owner, result.Error ?? UiText.Get("原因未知，详细信息请查看日志。"),

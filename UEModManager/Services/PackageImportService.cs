@@ -1203,7 +1203,8 @@ namespace UEModManager.Services
         private async Task<PackageImportResult> ImportOivFileAsync(string oivPath, string sourcePath)
         {
             _objectStore.EnsureInitialized();
-            var tempDir = IOPath.Combine(_objectStore.RepositoryRoot, ".import-tmp", $"oiv_{Guid.NewGuid():N}");
+            var tempDir = IOPath.Combine(_objectStore.RepositoryRoot, ".import-tmp",
+                $"{UEModManager.Services.Repository.RepositoryReclaimPlanner.ImportTempDirectoryPrefix}oiv_{Guid.NewGuid():N}");
             try
             {
                 Directory.CreateDirectory(tempDir);
@@ -1320,7 +1321,8 @@ namespace UEModManager.Services
                     });
                 }
 
-                var temp = IOPath.Combine(_objectStore.RepositoryRoot, ".import-tmp", $"patch_{Guid.NewGuid():N}");
+                var temp = IOPath.Combine(_objectStore.RepositoryRoot, ".import-tmp",
+                    $"{UEModManager.Services.Repository.RepositoryReclaimPlanner.ImportTempDirectoryPrefix}patch_{Guid.NewGuid():N}");
                 Directory.CreateDirectory(temp);
                 try
                 {
