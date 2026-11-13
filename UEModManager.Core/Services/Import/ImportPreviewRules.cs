@@ -151,7 +151,7 @@ namespace UEModManager.Services.Import
                     if (!environment.HasREFramework && !Has("dinput8.dll"))
                     {
                         result.Add(new(PrerequisiteREFramework,
-                            "没有安装 REFramework，生化危机的 MOD 都要靠它加载",
+                            "没有安装 REFramework，这款游戏的 MOD 都要靠它加载",
                             "点「一键安装」自动下载安装，也可以先导入，之后在主界面安装。", true));
                     }
 

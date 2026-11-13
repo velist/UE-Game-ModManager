@@ -56,7 +56,8 @@ namespace UEModManager
                 case REFrameworkInstallState.NotInstalled:
                     LoaderReadyChip.Visibility = Visibility.Collapsed;
                     ShowLoaderBar(LoaderAction.Install, dismissed,
-                        UiText.Get("生化危机的 MOD 需要 REFramework 才能生效"),
+                        // 文案不点名游戏：RE 引擎的内置游戏不止生化危机（还有识质存在），自定义游戏也可以选 RE 引擎。
+                        UiText.Get("这款游戏的 MOD 需要 REFramework 才能生效"),
                         UiText.Get("没有检测到 REFramework。点「一键安装」自动从 GitHub 官方下载并装好，之后可以像普通 MOD 一样禁用或卸载。"),
                         UiText.Get("一键安装"));
                     break;
@@ -65,7 +66,7 @@ namespace UEModManager
                     LoaderReadyChip.Visibility = Visibility.Collapsed;
                     ShowLoaderBar(LoaderAction.Install, dismissed,
                         UiText.Get("游戏目录里有一个 dinput8.dll，但看起来不是 REFramework"),
-                        UiText.Get("生化危机的 MOD 要靠 REFramework 加载。安装后会替换这个文件，禁用 REFramework 时自动还原。"),
+                        UiText.Get("这款游戏的 MOD 要靠 REFramework 加载。安装后会替换这个文件，禁用 REFramework 时自动还原。"),
                         UiText.Get("安装 REFramework"));
                     break;
 
