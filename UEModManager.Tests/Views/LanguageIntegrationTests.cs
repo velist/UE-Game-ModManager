@@ -360,6 +360,7 @@ public sealed class LanguageIntegrationTests : IDisposable
     {
         LanguageManager.SetEnglish(true);
         Assert.Equal("Stellar Blade", GameDisplayNames.For("剑星"));
+        Assert.Equal("GTA V Enhanced", GameDisplayNames.For(UEModManager.Services.Gta5.Gta5Game.EnhancedGameName));
         Assert.Equal("玩家自定义游戏", GameDisplayNames.For("玩家自定义游戏"));
         Assert.Equal("取消", new CategoryItem { Name = "取消", IsCustom = true }.LocalizedDisplayText);
         Assert.Equal("我的武器", new CategoryItem { Name = "武器", DisplayName = "我的武器" }.LocalizedDisplayText);

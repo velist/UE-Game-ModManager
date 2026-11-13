@@ -21,7 +21,9 @@ public static class GameDisplayNames
         ["死亡搁浅2"] = "Death Stranding 2",
         ["杀戮尖塔2"] = "Slay the Spire 2",
         ["上古卷轴5 特别版"] = "The Elder Scrolls V: Skyrim Special Edition",
-        ["赛博朋克2077"] = "Cyberpunk 2077"
+        ["赛博朋克2077"] = "Cyberpunk 2077",
+        [UEModManager.Services.Gta5.Gta5Game.LegacyGameName] = "GTA V Legacy",
+        [UEModManager.Services.Gta5.Gta5Game.EnhancedGameName] = "GTA V Enhanced"
     };
 
     public static string For(string name)
