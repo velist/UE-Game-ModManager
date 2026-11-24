@@ -992,7 +992,21 @@ namespace UEModManager.Views
         private string[] GetSteamGamePaths(string gameName)
         {
             var steamPaths = new List<string>();
-            
+
+            // 先问 Steam 自己：libraryfolders.vdf 列出所有库，各库的 appmanifest_*.acf 记着每款游戏的
+            // appid / 标题 / 安装目录。这是权威数据，不依赖我们猜目录名（下面那张目录名表只留作兜底）。
+            try
+            {
+                var scanner = (App.Current as App)?.ServiceProvider?.GetService<SteamLibraryScanner>()
+                              ?? new SteamLibraryScanner(null, () => Array.Empty<string>());
+                var identity = UEModManager.Services.Games.GameRegistry.SteamIdentityFor(gameName, GetGameKeywords(gameName));
+                steamPaths.AddRange(scanner.FindInstallDirectories(identity));
+            }
+            catch (Exception ex)
+            {
+                try { Console.WriteLine($"[GamePath] 读取 Steam 清单失败: {ex.Message}"); } catch { }
+            }
+
             try
             {
                 // 从注册表获取Steam路径

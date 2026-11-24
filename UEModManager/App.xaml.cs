@@ -310,6 +310,7 @@ namespace UEModManager
 
                     // 注册新服务层（Phase 1/3 产物）
                     services.AddSingleton<GameConfigService>();
+                    services.AddSingleton<SteamLibraryScanner>();
                     services.AddSingleton<NewCategoryService>();
                     services.AddSingleton<ProfileService>();
 
