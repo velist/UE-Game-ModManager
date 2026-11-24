@@ -63,11 +63,17 @@ namespace UEModManager.Services.Import
             var parts = Split(relativeTargetPath);
             var first = parts.Length > 1 ? parts[0] : string.Empty;
 
-            if (kind == PackageKind.Mod)
+            // RE 的包一律相对游戏根记位置（pak 也是 pak_mods/<包名>/x.pak），按路径说去处，不按包类型猜：
+            // 一个 MOD 包里可以同时有 pak、reframework 脚本与 natives 资源。
+            // 不带目录的 pak 是旧数据（相对 MOD 目录），MOD 目录对 RE 固定是 pak_mods。
+            var rePak = engine == EngineType.REEngine
+                && (Is(first, ReEngineModLayout.PakModsDirectory) || (kind == PackageKind.Mod && parts.Length <= 1));
+            if (rePak) return "pak_mods 文件夹（由 REFramework 加载）";
+
+            if (kind == PackageKind.Mod && engine != EngineType.REEngine)
             {
                 return engine switch
                 {
-                    EngineType.REEngine => "pak_mods 文件夹（由 REFramework 加载）",
                     EngineType.UnrealEngine => "MOD 目录（~mods）",
                     _ => "MOD 目录",
                 };
@@ -155,8 +161,9 @@ namespace UEModManager.Services.Import
                             "点「一键安装」自动下载安装，也可以先导入，之后在主界面安装。", true));
                     }
 
-                    var hasNatives = targets.Any(t => t.Kind != PackageKind.Mod
-                        && Is(Split(t.RelativeTargetPath).FirstOrDefault(), ReEngineModLayout.NativesDirectory));
+                    // 不看包类型：带 pak 的 MOD 包里也可以有 natives 松散文件
+                    var hasNatives = targets.Any(t =>
+                        Is(Split(t.RelativeTargetPath).FirstOrDefault(), ReEngineModLayout.NativesDirectory));
                     if (hasNatives && environment.LooseFileLoaderDisabled)
                     {
                         result.Add(new(PrerequisiteLooseFileLoader,

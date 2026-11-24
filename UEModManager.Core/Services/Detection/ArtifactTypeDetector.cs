@@ -64,6 +64,21 @@ namespace UEModManager.Services.Detection
         }
 
         /// <summary>
+        /// 布局规则逐文件给出安装位置的包里，带目录的图片是要装进游戏的载荷，不是包的预览图。
+        ///
+        /// 按扩展名识别时图片一律是 PreviewImage，而预览图不部署。对"相对游戏根记位置"的包这是错的：
+        /// <c>reframework/images/GraceModular/ModPanel.png</c> 是脚本界面要读的图、
+        /// <c>ue4ss/Mods/X/icon.png</c> 是 MOD 自己的资源，漏掉它们 MOD 就缺东西。
+        /// 只有包根上的裸图片（<c>preview.jpg</c>、<c>screenshot.png</c>）才是预览图。
+        /// </summary>
+        public static ArtifactType ForInstalledPayload(ArtifactType type, string relativeTargetPath)
+        {
+            if (type != ArtifactType.PreviewImage || string.IsNullOrEmpty(relativeTargetPath)) return type;
+            var hasDirectory = relativeTargetPath.Trim('\\', '/').IndexOfAny(['\\', '/']) >= 0;
+            return hasDirectory ? ArtifactType.Other : type;
+        }
+
+        /// <summary>
         /// 导入场景下的识别。需要调用方传入"该宿主认可的 MOD 扩展名表"
         /// （来自 <c>EngineProfile.Get(engineType).ModFileExtensions</c>）。
         ///

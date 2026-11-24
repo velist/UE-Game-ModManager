@@ -27,6 +27,21 @@ public class EngineAnchorTests
         Assert.False(ArchiveTargetPathResolver.IsInstallAnchor(directory));
     }
 
+    [Theory]
+    [InlineData("Natives")]
+    [InlineData("REFramework")]
+    [InlineData("BepInEx")]
+    [InlineData("WTF")]
+    public void 引擎锚点不分大小写_哪怕集合自己区分大小写(string directory)
+    {
+        // 引擎档案里登记的是小写，集合用的是默认比较器；磁盘上的目录却叫 BepInEx、WTF。
+        var anchors = new HashSet<string> { "natives", "reframework", "bepinex", "wtf" };
+
+        Assert.True(ArchiveTargetPathResolver.IsInstallAnchor(directory, anchors));
+        Assert.Equal(string.Empty,
+            ArchiveTargetPathResolver.StripCommonPrefix([directory + "/sub/x.bin", directory + "/y.bin"], anchors));
+    }
+
     [Fact]
     public void 通用锚点不受引擎表影响()
     {

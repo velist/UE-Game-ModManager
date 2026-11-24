@@ -13,7 +13,8 @@ namespace UEModManager.Services.Import
     /// <param name="Name">包名：<c>modinfo.ini</c> 里的 <c>name=</c>，没有就用根目录名。</param>
     /// <param name="RootDirectory">根目录绝对路径，包内路径都相对它计算。</param>
     /// <param name="Files">属于这个根的文件绝对路径（不含 <c>modinfo.ini</c>）。</param>
-    public sealed record ReEngineModRoot(string Name, string RootDirectory, IReadOnlyList<string> Files);
+    /// <param name="HasModInfo">根上有 <c>modinfo.ini</c>：Fluffy 约定里它描述的就是"一个 MOD"，里面的 pak 不再按文件拆开。</param>
+    public sealed record ReEngineModRoot(string Name, string RootDirectory, IReadOnlyList<string> Files, bool HasModInfo = false);
 
     /// <summary>
     /// RE 引擎（生化危机 / 怪猎荒野 / 识质存在 …）的 MOD 安装布局（纯函数）。
@@ -152,6 +153,104 @@ namespace UEModManager.Services.Import
                 return Join([REFrameworkDirectory, "autorun", parts[0]]);
 
             return Join(parts);
+        }
+
+        /// <summary>
+        /// 一个 MOD 的全部文件相对**游戏根**的安装位置（相对 MOD 根的源路径 → 目标路径）。
+        ///
+        /// pak 也给出完整位置 <c>pak_mods/&lt;包名&gt;/&lt;文件名&gt;.pak</c>，而不是"相对 MOD 目录的文件名"：
+        /// <list type="bullet">
+        /// <item>一个 Fluffy 格式的 MOD 常同时带 pak、<c>reframework/</c> 脚本与 <c>natives/</c> 资源，
+        /// 三者缺一不可。都相对游戏根才能放进同一个包、一起启用一起禁用；
+        /// 旧实现按"pak 进 MOD 目录、其余进游戏根"拆成几个互不相干的包，玩家只开其中一个 MOD 就是坏的。</item>
+        /// <item>落点不再依赖配置里的"MOD 路径"。玩家把它填成别的目录时（现场：下载文件夹、游戏根、
+        /// <c>mods</c>），pak 就被装到了 REFramework 根本不看的地方，界面仍显示部署成功。</item>
+        /// </list>
+        /// 元数据（<c>modinfo.ini</c>、游戏资源目录外的预览图）不在结果里。
+        /// </summary>
+        /// <param name="relativePaths">相对 MOD 根的文件路径。</param>
+        /// <param name="packageName">包名（已唯一化的包键），用作 <c>pak_mods/</c> 下的子目录与补丁式 pak 的新名字。</param>
+        public static IReadOnlyDictionary<string, string> PlanInstall(IEnumerable<string> relativePaths, string packageName)
+        {
+            if (relativePaths == null) throw new ArgumentNullException(nameof(relativePaths));
+
+            var sources = relativePaths.Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
+            var wrapper = FindWrapperDirectory(sources);
+
+            var plan = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var usedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var packageDirectory = ToSafeFileStem(packageName);
+            var patchStyleOrdinal = 0;
+
+            foreach (var source in sources)
+            {
+                if (plan.ContainsKey(source)) continue;
+
+                var installPath = ResolveInstallPath(wrapper ? Join(Split(source).Skip(1)) : source);
+                string target;
+                if (IsPakOutsideGameTree(installPath))
+                {
+                    var ordinal = IsPatchStylePakName(installPath) ? ++patchStyleOrdinal : 1;
+                    var fileName = ResolvePakFileName(installPath, packageName, ordinal);
+                    target = Join([PakModsDirectory, packageDirectory, fileName]);
+                    // 同一个 MOD 里不同子目录下的同名 pak：平铺进同一个目录后不能互相覆盖
+                    for (var n = 2; !usedTargets.Add(target); n++)
+                        target = Join([PakModsDirectory, packageDirectory, $"{fileName[..^4]}_{n}.pak"]);
+                }
+                else
+                {
+                    if (IsMetadata(installPath)) continue;
+                    target = installPath;
+                    usedTargets.Add(target);
+                }
+
+                plan[source] = target;
+            }
+
+            return plan;
+        }
+
+        /// <summary>
+        /// 所有文件是否套在同一层包装目录里（<c>FOV Slider/autorun/x.lua</c> 里的 <c>FOV Slider</c>）。
+        ///
+        /// 只认一层，且那一层不能是 RE 自己的目录名 —— <c>autorun/</c>、<c>stm/</c> 是要补回上级的安装位置，
+        /// 不是包装。含 <c>natives/</c>、<c>reframework/</c> 的路径不用管：<see cref="ResolveInstallPath"/> 会从它们截起。
+        /// </summary>
+        private static bool FindWrapperDirectory(IReadOnlyList<string> relativePaths)
+        {
+            if (relativePaths.Count == 0) return false;
+
+            string? first = null;
+            foreach (var path in relativePaths)
+            {
+                var parts = Split(path);
+                if (parts.Length < 2) return false; // 根上有文件：没有包装层
+                first ??= parts[0];
+                if (!parts[0].Equals(first, StringComparison.OrdinalIgnoreCase)) return false;
+            }
+
+            return !RootMarkerDirectories.Contains(first!)
+                   && !NativesPlatformDirectories.Contains(first!)
+                   && !REFrameworkSubdirectories.Contains(first!);
+        }
+
+        /// <summary>
+        /// 单个 pak 的安装位置：<c>pak_mods/&lt;包名&gt;/&lt;文件名&gt;.pak</c>（相对游戏根）。
+        /// </summary>
+        public static string ResolvePakInstallPath(string fileName, string packageName)
+            => Join([PakModsDirectory, ToSafeFileStem(packageName), ResolvePakFileName(fileName, packageName)]);
+
+        /// <summary>
+        /// 要交给 <c>pak_mods/</c> 的 pak：扩展名是 <c>.pak</c>，且不在 <c>natives/</c>、<c>reframework/</c> 之下
+        /// （那两棵树里的文件按原路径读取，哪怕它恰好叫 .pak）。
+        /// </summary>
+        private static bool IsPakOutsideGameTree(string installPath)
+        {
+            if (!Path.GetExtension(installPath).Equals(".pak", StringComparison.OrdinalIgnoreCase)) return false;
+            var parts = Split(installPath);
+            return !(parts.Length > 1
+                     && (parts[0].Equals(NativesDirectory, StringComparison.OrdinalIgnoreCase)
+                         || parts[0].Equals(REFrameworkDirectory, StringComparison.OrdinalIgnoreCase)));
         }
 
         /// <summary>
@@ -298,7 +397,7 @@ namespace UEModManager.Services.Import
                 if (string.IsNullOrWhiteSpace(name))
                     name = modRoot.Length == 0 ? fallbackName : Path.GetFileName(modRoot);
 
-                result.Add(new ReEngineModRoot(name!.Trim(), absolute, files));
+                result.Add(new ReEngineModRoot(name!.Trim(), absolute, files, modInfoPath != null));
             }
 
             return result;
