@@ -19,12 +19,10 @@ public sealed class UiTextCatalogGuardTests
 {
     /// <summary>
     /// 已知还没补译文的文件及条数，只许减少不许增加。补完一个文件就把它从这里删掉。
+    /// 现在是空的：所有文件都已补齐，新增文案必须同时带上译文，不要往这里加条目。
+    /// 键是相对主程序源码根的路径，如 <c>["Views/XxxWindow.xaml.cs"] = 3</c>。
     /// </summary>
-    private static readonly Dictionary<string, int> KnownGaps = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["MainWindow.Gta5Safety.cs"] = 5,
-        ["Views/LaunchCenterWindow.xaml.cs"] = 1,
-    };
+    private static readonly Dictionary<string, int> KnownGaps = new(StringComparer.OrdinalIgnoreCase);
 
     private const string Literal = "\"((?:[^\"\\\\]|\\\\.)*)\"";
     private static readonly Regex Plain = new(@"UiText\.(?:Get|Format)\(\s*" + Literal, RegexOptions.Compiled);
