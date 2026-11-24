@@ -46,8 +46,16 @@ namespace UEModManager.Services
     /// <summary><see cref="IGameLaunchPlatform"/> 的真实实现。</summary>
     public sealed class WindowsGameLaunchPlatform : IGameLaunchPlatform
     {
-        /// <summary>清单文件的大小上限。真实清单只有几 KB，超出的不是清单，不读进内存。</summary>
-        private const long MaxManifestBytes = 4 * 1024 * 1024;
+        /// <summary>
+        /// 读 Steam 清单的唯一实现在 <see cref="SteamLibraryScanner"/>（自动搜索游戏用的也是它），这里只转调。
+        /// 启动时清单目录由游戏路径推出，用不到"Steam 装在哪"，所以不给它 Steam 位置来源。
+        /// </summary>
+        private readonly SteamLibraryScanner _manifests;
+
+        public WindowsGameLaunchPlatform(SteamLibraryScanner? manifests = null)
+        {
+            _manifests = manifests ?? new SteamLibraryScanner(null, static () => Array.Empty<string>());
+        }
 
         public bool IsSteamClientAvailable()
         {
@@ -63,30 +71,7 @@ namespace UEModManager.Services
         }
 
         public IReadOnlyList<SteamAppManifest> ReadAppManifests(string steamAppsDirectory)
-        {
-            var result = new List<SteamAppManifest>();
-            try
-            {
-                if (!Directory.Exists(steamAppsDirectory)) return result;
-                foreach (var file in Directory.EnumerateFiles(steamAppsDirectory, "appmanifest_*.acf"))
-                {
-                    try
-                    {
-                        if (new FileInfo(file).Length > MaxManifestBytes) continue;
-                        var manifest = SteamAppManifest.Parse(File.ReadAllText(file), Path.GetFileName(file));
-                        if (manifest != null) result.Add(manifest);
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                    {
-                        // Steam 正在改写这一份：少一份清单而已，不影响别的
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-            }
-            return result;
-        }
+            => _manifests.ReadAppManifests(steamAppsDirectory);
 
         public void OpenUri(string uri)
         {

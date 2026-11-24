@@ -75,15 +75,30 @@ namespace UEModManager.Services
             foreach (var library in GetLibraryRoots())
             {
                 var steamApps = Path.Combine(library, "steamapps");
-                foreach (var manifestFile in EnumerateManifestFiles(steamApps))
+                foreach (var manifest in ReadAppManifests(steamApps))
                 {
-                    var manifest = SteamAppManifest.Parse(ReadSmallTextFile(manifestFile), Path.GetFileName(manifestFile));
-                    if (manifest == null) continue;
-
                     var installPath = Path.Combine(steamApps, "common", manifest.InstallDir);
                     if (Directory.Exists(installPath))
                         result.Add(new SteamInstalledApp(manifest, installPath));
                 }
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// 读出一个 <c>steamapps</c> 目录下的全部应用清单（<c>appmanifest_*.acf</c>），不管安装目录还在不在。
+        /// 读不到、被占用、超大或解析不出来的清单只是少一份，不抛异常。
+        ///
+        /// **读清单只有这一处**：自动搜索游戏（<see cref="ReadInstalledApps"/>）与启动时按游戏路径查 appid
+        /// （<c>WindowsGameLaunchPlatform.ReadAppManifests</c>）都走这里，大小上限与共享读的处理因此一致。
+        /// </summary>
+        public IReadOnlyList<SteamAppManifest> ReadAppManifests(string steamAppsDirectory)
+        {
+            var result = new List<SteamAppManifest>();
+            foreach (var manifestFile in EnumerateManifestFiles(steamAppsDirectory))
+            {
+                var manifest = SteamAppManifest.Parse(ReadSmallTextFile(manifestFile), Path.GetFileName(manifestFile));
+                if (manifest != null) result.Add(manifest);
             }
             return result;
         }

@@ -154,4 +154,46 @@ public sealed class SteamLibraryScannerTests : IDisposable
 
         Assert.Equal(new[] { first, second }, Scanner().FindInstallDirectories(GameRegistry.SteamIdentityFor("生化危机9")));
     }
+
+    // ─── 读清单只有一处：启动时查 appid 用的也是它 ───
+
+    [Fact]
+    public void ReadAppManifests_ReturnsEveryReadableManifest_WhetherOrNotTheGameFolderStillExists()
+    {
+        var steamApps = Path.Combine(_steam, "steamapps");
+        InstallGame(_steam, 489830, "The Elder Scrolls V: Skyrim Special Edition", "Skyrim Special Edition");
+        // 安装目录已经不在了：自动搜索不要它，但按路径查 appid 时清单本身仍然有效
+        InstallGame(_steam, 1091500, "Cyberpunk 2077", "Cyberpunk 2077", createDirectory: false);
+        File.WriteAllText(Path.Combine(steamApps, "appmanifest_1.acf"), "这不是清单 {{{");
+        // 内容合法但文件名不是 appmanifest_*.acf：不是清单
+        File.WriteAllText(Path.Combine(steamApps, "不是清单.acf"),
+            "\"AppState\"\n{\n\t\"appid\"\t\t\"5\"\n\t\"installdir\"\t\t\"X\"\n}\n");
+
+        var manifests = Scanner().ReadAppManifests(steamApps);
+
+        Assert.Equal(new uint[] { 489830, 1091500 }, manifests.Select(m => m.AppId).OrderBy(id => id));
+        Assert.Equal(new uint[] { 489830 }, Scanner().ReadInstalledApps().Select(a => a.Manifest.AppId));
+        Assert.Empty(Scanner().ReadAppManifests(Path.Combine(_root, "没有这个目录", "steamapps")));
+    }
+
+    [Fact]
+    public void LaunchPlatform_ReadsManifestsThroughTheSameScanner()
+    {
+        var steamApps = Path.Combine(_steam, "steamapps");
+        InstallGame(_steam, 4115450, "Phantom Blade Zero", "PBZ");
+        // Steam 运行时一直占着清单：只要对方允许共享读就读得到（自己另写一套 File.ReadAllText 的话这里会抛）
+        using var held = new FileStream(
+            Path.Combine(steamApps, "appmanifest_4115450.acf"), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+
+        IGameLaunchPlatform platform = new WindowsGameLaunchPlatform();
+        var manifest = Assert.Single(platform.ReadAppManifests(steamApps));
+
+        Assert.Equal(4115450u, manifest.AppId);
+        Assert.Equal("PBZ", manifest.InstallDir);
+        // 启动链路：游戏路径 → steamapps → 清单 → appid
+        var location = SteamInstallLocator.Locate(Path.Combine(steamApps, "common", "PBZ", "steam", "PBZ.exe"));
+        Assert.NotNull(location);
+        Assert.Equal(4115450u, SteamInstallLocator.FindOwner(location!, platform.ReadAppManifests(location!.SteamAppsDirectory))?.AppId);
+        Assert.Empty(platform.ReadAppManifests(Path.Combine(_root, "没有这个目录")));
+    }
 }
