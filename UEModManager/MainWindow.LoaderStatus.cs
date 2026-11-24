@@ -20,7 +20,7 @@ namespace UEModManager
     /// </summary>
     public partial class MainWindow
     {
-        private enum LoaderAction { None, Install, Update }
+        private enum LoaderAction { None, Install, Update, RepairPlacement }
 
         private LoaderAction _loaderAction;
         private bool _loaderBusy;
@@ -35,6 +35,113 @@ namespace UEModManager
         private REFrameworkService? LoaderService
             => ((App)Application.Current).ServiceProvider?.GetService<REFrameworkService>();
 
+        private ReEnginePlacementRepairService? PlacementRepairService
+            => ((App)Application.Current).ServiceProvider?.GetService<ReEnginePlacementRepairService>();
+
+        /// <summary>
+        /// 最近一次查到的"装错位置"情况，以及它属于哪个游戏。检查要读部署清单，是异步的：
+        /// 状态条先按上次的结果画，查完有变化再重画一次（与查 REFramework 最新版同一个做法）。
+        /// </summary>
+        private PlacementRepairStatus _placementStatus = PlacementRepairStatus.None;
+        private string? _placementStatusGame;
+        private bool _placementInspecting;
+
+        private async Task InspectPlacementAsync()
+        {
+            var service = PlacementRepairService;
+            if (service == null || _placementInspecting) return;
+
+            _placementInspecting = true;
+            try
+            {
+                var game = _gameConfig.CurrentGameName;
+                PlacementRepairStatus status;
+                try
+                {
+                    status = await service.InspectAsync();
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogWarning(ex, "检查 MOD 安装位置失败");
+                    return;
+                }
+
+                // 查的途中切了游戏：结果作废，等下一次刷新
+                if (!string.Equals(game, _gameConfig.CurrentGameName, StringComparison.Ordinal)) return;
+                if (status == _placementStatus && string.Equals(game, _placementStatusGame, StringComparison.Ordinal)) return;
+
+                _placementStatus = status;
+                _placementStatusGame = game;
+            }
+            finally
+            {
+                _placementInspecting = false;
+            }
+            RefreshLoaderStatus();
+        }
+
+        /// <summary>有装错位置的 MOD 时显示修复条，返回 true（它比 REFramework 的提示优先：位置不对，装了加载器也没用）。</summary>
+        private bool ShowPlacementRepairBar()
+        {
+            var gameName = _gameConfig.CurrentGameName;
+            if (!string.Equals(_placementStatusGame, gameName, StringComparison.Ordinal) || !_placementStatus.NeedsRepair)
+                return false;
+
+            var dismissed = string.Equals(_loaderDismissedForGame, gameName, StringComparison.Ordinal);
+            ShowLoaderBar(LoaderAction.RepairPlacement, dismissed,
+                UiText.Get("有 MOD 装在了游戏读不到的位置"),
+                UiText.Get("旧版本把一些 MOD 的文件放错了目录，所以显示已启用却不生效。点「一键修复」：自动撤掉放错的文件，再按正确位置重新装好，已启用的 MOD 保持启用。"),
+                UiText.Get("一键修复"));
+            return true;
+        }
+
+        private async Task RepairPlacementAsync()
+        {
+            var service = PlacementRepairService;
+            if (service == null || _loaderBusy) return;
+
+            _loaderBusy = true;
+            LoaderInstallButton.IsEnabled = false;
+            LoaderLaterButton.IsEnabled = false;
+            try
+            {
+                LoaderStatusNotes.Text = UiText.Get("正在修复 MOD 的安装位置，请稍候...");
+                var result = await service.RepairAsync();
+                await _vm.RefreshFromRepositoryAsync();
+                UpdateNavCounts();
+
+                if (!result.Success)
+                {
+                    CyberMessageBox.Show(this, result.Error!, UiText.Get("修复没有完成"),
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                _placementStatus = PlacementRepairStatus.None;
+                var summary = UiText.Interpolate(
+                    $"已修复：{result.RepairedPackages} 个 MOD 换到了正确位置，清掉 {result.RemovedFiles} 个放错的文件。");
+                if (result.RemovedPackages > 0)
+                    summary += Environment.NewLine + Environment.NewLine + UiText.Interpolate(
+                        $"另外从列表里移除了 {result.RemovedPackages} 个只有说明文件（modinfo.ini）的条目，它们装不出任何东西。");
+                if (result.KeptFiles.Count > 0)
+                    summary += Environment.NewLine + Environment.NewLine + UiText.Interpolate(
+                        $"有 {result.KeptFiles.Count} 个文件的内容被改过，没有删除，原样留在游戏目录里。");
+                CyberMessageBox.Show(this, summary, UiText.Get("修复完成"), MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "修复 MOD 安装位置失败");
+                CyberMessageBox.Show(this, ex.Message, UiText.Get("修复没有完成"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally
+            {
+                _loaderBusy = false;
+                LoaderInstallButton.IsEnabled = true;
+                LoaderLaterButton.IsEnabled = true;
+                UpdateModCountText(); // 内部会刷新状态条
+            }
+        }
+
         private void RefreshLoaderStatus()
         {
             if (_loaderBusy) return;
@@ -47,6 +154,9 @@ namespace UEModManager
                 return;
             }
 
+            _ = InspectPlacementAsync();
+            var placementBar = ShowPlacementRepairBar();
+
             var managed = service.FindManagedPackage();
             var gameName = _gameConfig.CurrentGameName;
             var dismissed = string.Equals(_loaderDismissedForGame, gameName, StringComparison.Ordinal);
@@ -55,6 +165,7 @@ namespace UEModManager
             {
                 case REFrameworkInstallState.NotInstalled:
                     LoaderReadyChip.Visibility = Visibility.Collapsed;
+                    if (placementBar) break;
                     ShowLoaderBar(LoaderAction.Install, dismissed,
                         // 文案不点名游戏：RE 引擎的内置游戏不止生化危机（还有识质存在），自定义游戏也可以选 RE 引擎。
                         UiText.Get("这款游戏的 MOD 需要 REFramework 才能生效"),
@@ -64,6 +175,7 @@ namespace UEModManager
 
                 case REFrameworkInstallState.UnknownLoader:
                     LoaderReadyChip.Visibility = Visibility.Collapsed;
+                    if (placementBar) break;
                     ShowLoaderBar(LoaderAction.Install, dismissed,
                         UiText.Get("游戏目录里有一个 dinput8.dll，但看起来不是 REFramework"),
                         UiText.Get("这款游戏的 MOD 要靠 REFramework 加载。安装后会替换这个文件，禁用 REFramework 时自动还原。"),
@@ -76,8 +188,12 @@ namespace UEModManager
                         ? UiText.Get("检测到已安装的 REFramework（不是通过管理器安装的，管理器不会改动它）")
                         : UiText.Interpolate($"REFramework 由管理器安装：{managed.DisplayName}");
 
+                    if (placementBar)
+                    {
+                        // 修复条占着状态条，更新提示等修完再说
+                    }
                     // 只更新管理器自己装的那一份；Fluffy / 手动装的不接管
-                    if (managed != null && REFrameworkLoader.IsUpdateAvailable(detection.Revision, _latestLoaderRelease))
+                    else if (managed != null && REFrameworkLoader.IsUpdateAvailable(detection.Revision, _latestLoaderRelease))
                     {
                         ShowLoaderBar(LoaderAction.Update, dismissed,
                             UiText.Interpolate($"REFramework 有新版本 {_latestLoaderRelease!.DisplayVersion}"),
@@ -174,6 +290,11 @@ namespace UEModManager
         private async void LoaderInstall_Click(object sender, RoutedEventArgs e)
         {
             if (_loaderAction == LoaderAction.None) return;
+            if (_loaderAction == LoaderAction.RepairPlacement)
+            {
+                await RepairPlacementAsync();
+                return;
+            }
             await InstallREFrameworkAsync(this, update: _loaderAction == LoaderAction.Update);
         }
 

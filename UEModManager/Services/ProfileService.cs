@@ -496,6 +496,36 @@ namespace UEModManager.Services
             ProfileChanged?.Invoke(current);
         }
 
+        /// <summary>
+        /// 把所有方案里某个包的类型与安装目录改成与仓库一致。
+        ///
+        /// 方案条目各存了一份 <see cref="ProfilePackageEntry.Kind"/> 与
+        /// <see cref="ProfilePackageEntry.TargetRootPath"/>，部署时条目里的安装目录优先于包上的。
+        /// 修复装错位置的包时只改仓库不够：条目里还留着旧的"Content/Paks/~mods"，文件照样装到老地方。
+        /// </summary>
+        public async Task SetPackagePlacementAsync(string packageKey, PackageKind kind, string? targetRootPath)
+        {
+            await _gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                var changed = false;
+                foreach (var profile in _profiles)
+                {
+                    foreach (var entry in profile.Packages.Where(p =>
+                                 p.PackageKey.Equals(packageKey, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        if (entry.Kind == kind && entry.TargetRootPath == targetRootPath) continue;
+                        entry.Kind = kind;
+                        entry.TargetRootPath = targetRootPath;
+                        profile.LastModified = DateTime.Now;
+                        changed = true;
+                    }
+                }
+                if (changed) await SaveOrDeferLockedAsync().ConfigureAwait(false);
+            }
+            finally { _gate.Release(); }
+        }
+
         public async Task RemovePackageReferencesAsync(string packageKey)
         {
             InstanceProfile? current;

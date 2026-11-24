@@ -98,7 +98,7 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <TextBox x:Name="ModPathTextBox" Grid.Column="0" Style="{StaticResource CyberTextBox}"/>
-                <Button Grid.Column="1" Content="{loc:Text &#x27;浏览&#x27;}" Style="{StaticResource CyberSecondaryButton}"
+                <Button x:Name="ModPathBrowseButton" Grid.Column="1" Content="{loc:Text &#x27;浏览&#x27;}" Style="{StaticResource CyberSecondaryButton}"
                         MinWidth="72" Height="40" Margin="8,0,0,0" Click="BrowseModPath_Click"/>
             </Grid>
 

@@ -171,6 +171,39 @@ namespace UEModManager.Services
             return result;
         }
 
+        /// <summary>
+        /// 用修正过的包替换同键的旧包（制品的安装位置、包类型都可能变），重写 manifest 与索引。
+        ///
+        /// <see cref="UpdatePackageAsync"/> 只合并名称、备注这类元数据；修复装错位置的旧包要改的是
+        /// <see cref="Package.Artifacts"/> 与 <see cref="Package.Kind"/>，后者是 init-only，只能整包替换。
+        /// 仓库里的文件不动。
+        /// </summary>
+        public async Task ReplacePackageAsync(Package replacement)
+        {
+            await _gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                var existing = FindByKey(replacement.PackageKey)
+                    ?? throw new InvalidOperationException($"包不存在: {replacement.PackageKey}");
+                var previous = _packages;
+                replacement.LastModified = DateTime.Now;
+                _packages = _packages.Select(p => ReferenceEquals(p, existing) ? replacement : p).ToList();
+                try
+                {
+                    await WriteManifestAsync(replacement).ConfigureAwait(false);
+                    await SaveIndexAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    _packages = previous;
+                    throw;
+                }
+            }
+            finally { _gate.Release(); }
+
+            PackagesChanged?.Invoke();
+        }
+
         // ─── 更新 ───
 
         /// <summary>

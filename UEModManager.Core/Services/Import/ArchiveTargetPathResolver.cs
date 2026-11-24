@@ -244,10 +244,24 @@ namespace UEModManager.Services.Import
         /// <summary>
         /// 该目录名是否为安装锚点（不可作为包装目录剥离）。
         /// <paramref name="extraAnchors"/> 是引擎自己的锚点（见 <c>EngineProfile.InstallAnchors</c>）。
+        ///
+        /// 引擎锚点一律不分大小写地比，不依赖传进来的集合用的是什么比较器：
+        /// 引擎档案里登记的是小写（<c>bepinex</c>、<c>wtf</c>），而磁盘上的目录叫 <c>BepInEx</c>、<c>WTF</c>。
+        /// 以前直接调集合的 <c>Contains</c>，档案的集合又是默认的区分大小写 —— Unity 与暗黑4 的锚点
+        /// 实际上一次都没匹配上，<c>Natives</c>、<c>REFramework</c> 这种大小写的 RE 目录同样漏掉。
         /// </summary>
         public static bool IsInstallAnchor(string? directoryName, IReadOnlySet<string>? extraAnchors = null)
-            => !string.IsNullOrEmpty(directoryName)
-               && (InstallAnchors.Contains(directoryName) || extraAnchors?.Contains(directoryName) == true);
+        {
+            if (string.IsNullOrEmpty(directoryName)) return false;
+            if (InstallAnchors.Contains(directoryName)) return true;
+            if (extraAnchors == null) return false;
+
+            foreach (var anchor in extraAnchors)
+            {
+                if (string.Equals(anchor, directoryName, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
 
         private static string[] Split(string path)
             => path.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);

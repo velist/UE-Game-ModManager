@@ -170,6 +170,13 @@ namespace UEModManager.Views
             ModPathTextBox.Text = _gameConfig.CurrentModPath;
             BackupPathTextBox.Text = _gameConfig.CurrentBackupPath;
 
+            // 引擎规定了固定 MOD 目录（RE 的 pak_mods）：只显示、不让改。填别的目录 MOD 不会被加载，
+            // 保存时也不会采用（GameConfigService.ResolveModPath）。
+            var modPathIsFixed = _gameConfig.CurrentEngineProfile.FixedModDirectory != null;
+            ModPathTextBox.IsReadOnly = modPathIsFixed;
+            ModPathBrowseButton.IsEnabled = !modPathIsFixed;
+            ModPathBrowseButton.ToolTip = modPathIsFixed ? UiText.Get("这款游戏的 MOD 文件夹是固定的，不需要选择") : null;
+
             // 加载游戏图标
             var iconPath = _gameConfig.GetGameIconPath(gameName);
             if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
@@ -624,6 +631,8 @@ namespace UEModManager.Views
                     if (!string.IsNullOrEmpty(gamePath) || !string.IsNullOrEmpty(modPath))
                     {
                         await _gameConfig.SwitchGameAsync(gameName, gamePath, modPath, backupPath);
+                        // 固定 MOD 目录的引擎会跟着游戏目录重算，把实际采用的值显示出来
+                        ModPathTextBox.Text = _gameConfig.CurrentModPath;
                     }
 
                     // 保存游戏图标

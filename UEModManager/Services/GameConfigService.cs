@@ -38,7 +38,20 @@ namespace UEModManager.Services
 
         public string CurrentGameName => Config.GameName ?? string.Empty;
         public string CurrentGamePath => Config.GamePath ?? string.Empty;
-        public string CurrentModPath => Config.ModPath ?? string.Empty;
+        /// <summary>
+        /// 当前游戏的 MOD 目录。引擎规定了固定 MOD 目录时（RE 的 pak_mods，见
+        /// <see cref="EngineProfile.FixedModDirectory"/>）恒为"游戏根 + 该目录"，不采用配置里的值。
+        /// </summary>
+        public string CurrentModPath => ResolveModPath(CurrentGameName, CurrentGamePath, Config.ModPath);
+
+        /// <summary>
+        /// 某个游戏实际使用的 MOD 目录：引擎规定了固定目录就用它，否则用传入的（玩家选的 / 自动找到的）。
+        /// 保存配置、显示路径、部署都读这一个结果，免得界面上是一个目录、文件落到另一个目录。
+        /// </summary>
+        public string ResolveModPath(string? gameName, string? gamePath, string? configuredModPath)
+            => Paths.FixedModDirectoryRule.Resolve(
+                gamePath, configuredModPath,
+                string.IsNullOrEmpty(gameName) ? null : EngineProfile.Get(GetEngineType(gameName)).FixedModDirectory);
         public string CurrentBackupPath => Config.BackupPath ?? string.Empty;
         public string CurrentExecutableName => Config.ExecutableName ?? string.Empty;
 
@@ -194,6 +207,22 @@ namespace UEModManager.Services
                     TrySaveConfigQuietly("盘符改为大写");
                 }
 
+                // 老配置的 MOD 路径迁移：引擎规定了固定 MOD 目录（RE 的 pak_mods）时，配置里存的别的值
+                // （早先让玩家自己选，选成了下载文件夹、游戏根、mods…）改成实际使用的那个。
+                // CurrentModPath 本来就不采用存的值，这里只是让 config.json 与实际一致。
+                // 旧目录里已经部署的文件由 ReEnginePlacementRepairService 负责撤掉。
+                if (!string.IsNullOrEmpty(Config.GameName))
+                {
+                    var fixedDirectory = EngineProfile.Get(GetEngineType(Config.GameName)).FixedModDirectory;
+                    if (Paths.FixedModDirectoryRule.IsOverridden(Config.GamePath, Config.ModPath, fixedDirectory))
+                    {
+                        var corrected = Paths.FixedModDirectoryRule.Resolve(Config.GamePath, Config.ModPath, fixedDirectory);
+                        _logger.LogInformation("MOD 路径已改为引擎规定的目录: {Old} -> {New}", Config.ModPath, corrected);
+                        Config.ModPath = corrected;
+                        TrySaveConfigQuietly("改正 MOD 路径");
+                    }
+                }
+
                 // 修复旧版本备份路径
                 if (!string.IsNullOrEmpty(Config.BackupPath) && Config.BackupPath.Contains("net6.0-windows"))
                 {
@@ -305,7 +334,9 @@ namespace UEModManager.Services
                 Config.GameName = safeGameName;
                 // 盘符统一大写（自动检测常给出 d:\...）
                 Config.GamePath = VolumePaths.UppercaseDriveLetter(gamePath?.Trim());
-                Config.ModPath = VolumePaths.UppercaseDriveLetter(modPath?.Trim());
+                // 固定 MOD 目录的引擎：配置里也存算出来的那个，别让 config.json 与实际使用的目录对不上
+                Config.ModPath = VolumePaths.UppercaseDriveLetter(
+                    ResolveModPath(safeGameName, Config.GamePath, modPath?.Trim()));
                 Config.BackupPath = VolumePaths.UppercaseDriveLetter(backupPath?.Trim());
                 Config.ExecutableName = null; // 重置，让自动检测重新查找
 

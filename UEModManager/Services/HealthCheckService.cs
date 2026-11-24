@@ -27,13 +27,16 @@ namespace UEModManager.Services
         private readonly GameConfigService _gameConfig;
         private readonly ProfileService _profileService;
         private readonly PackageRepository _packageRepo;
+        private readonly ReEnginePlacementRepairService? _placementRepair;
 
         public HealthCheckService(
             ILogger<HealthCheckService> logger,
             GameConfigService gameConfig,
             ProfileService profileService,
-            PackageRepository packageRepo)
+            PackageRepository packageRepo,
+            ReEnginePlacementRepairService? placementRepair = null)
         {
+            _placementRepair = placementRepair;
             _logger = logger;
             _gameConfig = gameConfig;
             _profileService = profileService;
@@ -43,7 +46,7 @@ namespace UEModManager.Services
         /// <summary>
         /// 收集所有检查项并生成报告。
         /// </summary>
-        public Task<HealthReport> CheckAsync()
+        public async Task<HealthReport> CheckAsync()
         {
             var checks = new List<HealthCheck>
             {
@@ -57,7 +60,10 @@ namespace UEModManager.Services
             };
 
             if (_gameConfig.CurrentEngineType == EngineType.REEngine)
+            {
                 checks.AddRange(CheckReEngineLoader());
+                if (await CheckReEnginePlacementAsync() is { } placement) checks.Add(placement);
+            }
 
             var report = new HealthReport { Checks = checks };
 
@@ -65,7 +71,28 @@ namespace UEModManager.Services
                 "[Health] Overall={Status} Ok={Ok} Warn={Warn} Err={Err}",
                 report.OverallStatus, report.OkCount, report.WarningCount, report.ErrorCount);
 
-            return Task.FromResult(report);
+            return report;
+        }
+
+        /// <summary>
+        /// 旧版本装错位置的 MOD（文件落在游戏不读的目录）。给的是"点哪里一键修好"，不是让玩家自己去禁用、改路径。
+        /// </summary>
+        private async Task<HealthCheck?> CheckReEnginePlacementAsync()
+        {
+            if (_placementRepair == null) return null;
+            try
+            {
+                var status = await _placementRepair.InspectAsync();
+                if (!status.NeedsRepair) return null;
+                return new("ReEngineModPlacement", HealthStatus.Warning,
+                    $"有 MOD 装在了游戏不会读取的位置（{status.MisplacedPackages} 个 MOD 位置不对，"
+                    + $"{status.JunkPackages} 个只有说明文件，{status.StrandedFiles} 个文件留在旧 MOD 目录）",
+                    "点 MOD 列表上方提示条里的「一键修复」：自动撤掉放错的文件，并按正确位置重新装好");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                return new("ReEngineModPlacement", HealthStatus.Warning, "没能检查 MOD 的安装位置", ex.Message);
+            }
         }
 
         // ─── 单项检查 ───
@@ -107,16 +134,8 @@ namespace UEModManager.Services
                     "未安装 REFramework：pak MOD 与 natives 松散文件 MOD 都要靠它加载",
                     "从 github.com/praydog/REFramework-nightly 下载本游戏对应的压缩包，把 dinput8.dll 放到游戏根目录");
 
-            var modPath = _gameConfig.CurrentModPath;
-            var expectedModPath = Path.Combine(gamePath, ReEngineModLayout.PakModsDirectory);
-            if (!string.IsNullOrWhiteSpace(modPath)
-                && !string.Equals(Path.GetFullPath(modPath).TrimEnd('\\', '/'),
-                    Path.GetFullPath(expectedModPath), StringComparison.OrdinalIgnoreCase))
-            {
-                yield return new("ReEngineModPath", HealthStatus.Warning,
-                    "MOD 路径不是游戏根下的 pak_mods，pak MOD 不会被 REFramework 加载",
-                    $"请先禁用全部 MOD，再在游戏路径设置里把 MOD 路径改为 {expectedModPath}");
-            }
+            // MOD 路径不用再查：RE 引擎的 MOD 目录固定是游戏根下的 pak_mods（EngineProfile.FixedModDirectory），
+            // 配置里填什么都不采用。旧版本装错位置的文件由 CheckReEnginePlacementAsync 报告并可一键修复。
 
             // REFramework 的配置文件按游戏命名（re9_fw_config.txt …），LooseFileLoader 默认是关的
             string[] configs;

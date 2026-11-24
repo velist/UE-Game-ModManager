@@ -141,6 +141,50 @@ public sealed class EngineLoosePayloadImportTests : IDisposable
         Assert.Equal("Binaries/Win64", package.TargetRootPath?.Replace('\\', '/'));
     }
 
+    /// <summary>
+    /// 引擎的安装锚点目录（BepInEx、WTF、reframework、natives）本身就是文件该待的地方。
+    ///
+    /// 两种拿到它的方式都不能把这一层丢掉：压缩包顶层直接就是它；或者玩家把解压出来的这个文件夹本身拖进来。
+    /// 后一种以前是以拖入的文件夹为根算相对路径，锚点层就这么没了 ——
+    /// <c>BepInEx/plugins/X.dll</c> 变成 <c>plugins/X.dll</c>，落到游戏根下的 plugins，加载器永远读不到。
+    /// </summary>
+    [Theory]
+    [InlineData("Among Us", "BepInEx", "plugins/MyPlugin.dll", "BepInEx/plugins/MyPlugin.dll")]
+    [InlineData("暗黑破坏神4", "WTF", "Config.wtf", "WTF/Config.wtf")]
+    [InlineData("生化危机9", "reframework", "data/settings.json", "reframework/data/settings.json")]
+    [InlineData("生化危机9", "natives", "EGS/character/a.mesh.250925211", "natives/EGS/character/a.mesh.250925211")]
+    public async Task 拖入的文件夹本身是安装锚点_这一层不丢(string game, string anchor, string inner, string expected)
+    {
+        var fixture = await Fixture.CreateAsync(Path.Combine(_root, "anchor-" + Guid.NewGuid().ToString("N")), game);
+        var folder = Path.Combine(_root, "anchor-downloads", Guid.NewGuid().ToString("N"), "Cool Mod", anchor);
+        WriteFile(Path.Combine(folder, Path.GetDirectoryName(inner) ?? ""), Path.GetFileName(inner), "payload");
+
+        var result = Assert.Single(await fixture.Imports.ImportAsync([folder]));
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal("Cool Mod", result.Package!.DisplayName);
+        Assert.Equal(expected, Assert.Single(result.Package.Artifacts).RelativeTargetPath.Replace('\\', '/'));
+    }
+
+    [Theory]
+    [InlineData("Among Us", "BepInEx/plugins/MyPlugin.dll")]
+    [InlineData("暗黑破坏神4", "WTF/Config.wtf")]
+    public async Task 压缩包顶层就是安装锚点_这一层不丢_包名用压缩包名(string game, string entry)
+    {
+        var fixture = await Fixture.CreateAsync(Path.Combine(_root, "zip-" + Guid.NewGuid().ToString("N")), game);
+        var staging = Path.Combine(_root, "zip-staging", Guid.NewGuid().ToString("N"));
+        WriteFile(Path.Combine(staging, Path.GetDirectoryName(entry) ?? ""), Path.GetFileName(entry), "payload");
+        var zip = Path.Combine(_root, "zip-downloads", Guid.NewGuid().ToString("N"), "Cool Mod.zip");
+        Directory.CreateDirectory(Path.GetDirectoryName(zip)!);
+        System.IO.Compression.ZipFile.CreateFromDirectory(staging, zip);
+
+        var result = Assert.Single(await fixture.Imports.ImportAsync([zip]));
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal("Cool Mod", result.Package!.DisplayName);
+        Assert.Equal(entry, Assert.Single(result.Package.Artifacts).RelativeTargetPath.Replace('\\', '/'));
+    }
+
     public void Dispose()
     {
         try { if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true); }
@@ -189,6 +233,8 @@ public sealed class EngineLoosePayloadImportTests : IDisposable
             config.Config.GameName = gameName;
             config.Config.GamePath = Path.Combine(root, "game");
             config.Config.ModPath = Path.Combine(root, "game", "mods");
+            // 自定义游戏的引擎记在配置里（内置游戏按名字判定，不看这张表）
+            config.Config.GameEngines = new Dictionary<string, string> { ["Among Us"] = "Unity" };
 
             var indexes = new AssetIndexService(NullLogger<AssetIndexService>.Instance, store, data);
             var imports = new PackageImportService(NullLogger<PackageImportService>.Instance, repository,

@@ -11,6 +11,12 @@
 - 引擎 `REEngine`，布局规则见 `ReEngineModLayout`：`.pak` 进 REFramework 的 `pak_mods/`（由 REFramework 自动排在官方补丁号之后，不用改名、不用排号，游戏更新新增官方补丁也不会被 MOD 顶掉）；`natives/` 松散资源原样落游戏根；`.lua` 脚本进 `reframework/autorun/`。
 - Fluffy 的 `modinfo.ini` 多选项包按 MOD 根切分（不再把互斥选项并成一个包）；带版本号的松散资源（`.tex.241106027`）不带 `natives/…` 路径时拒收。
 - REFramework 加载器状态卡与一键安装 REFramework。
+- **修复「导入、部署都显示成功，但 MOD 不加载」**（内测反馈）：
+  - MOD 目录固定为游戏根下的 `pak_mods`（`EngineProfile.FixedModDirectory`），不再由玩家选择；老配置里填的别的目录在加载时自动改正。此前手动选游戏目录后 MOD 路径为空，玩家只能自己选，选错后 pak 落在 REFramework 不读的目录。
+  - 一个 MOD 一个包：Fluffy 格式（`modinfo.ini` + pak + `reframework/` + `natives/`）不再拆成 pak 包与载荷包，所有文件相对游戏根记位置（pak 为 `pak_mods/<包名>/x.pak`），见 `ReEngineModLayout.PlanInstall`。
+  - 把解压出来的 `reframework` / `natives` 文件夹本身拖进来时不再丢掉这一层；单独导入 `modinfo.ini` 改为拒收并说明；`reframework/images/` 下的脚本界面图不再被当成预览图而漏装。
+  - 引擎安装锚点改为不区分大小写匹配（此前 Unity 的 `BepInEx`、暗黑4 的 `WTF` 因大小写从未匹配上，顶层目录被当成包名）。
+  - **一键修复存量数据**：早期测试版装错位置的 MOD（`reframework` / `natives` 那一层被剥掉、文件留在旧 MOD 目录、只有 `modinfo.ini` 的空包）在 MOD 列表上方给出「一键修复」——撤掉放错的文件、改正安装位置、按正确位置重新部署（`ReEnginePlacementRepairService`，判定规则在 Core 的 `ReEngineLegacyRepairPlanner`）。体检不再要求玩家"先禁用全部 MOD 再去改路径"。
 
 **新增内置游戏：GTA5 传承版 / 增强版（RAGE 引擎）**
 - 引擎 `RageEngine`，布局规则见 `Gta5ModLayout`：ASI / ScriptHookV / SHVDN 脚本按相对游戏根的位置落盘（脚本进 `scripts/`、`mods/` 文件夹原样）。

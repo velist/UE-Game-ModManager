@@ -382,6 +382,7 @@ namespace UEModManager
                     services.AddSingleton<CrashRecoveryService>();
 
                     // Phase 11: 健康检查
+                    services.AddSingleton<ReEnginePlacementRepairService>();
                     services.AddSingleton<HealthCheckService>();
 
                     // Phase 12: Profile lock 导出/导入

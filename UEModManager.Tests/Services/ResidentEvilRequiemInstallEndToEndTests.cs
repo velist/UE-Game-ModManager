@@ -55,7 +55,9 @@ public sealed class ResidentEvilRequiemInstallEndToEndTests : IDisposable
         var pak = Assert.Single(pakResults, r => r.Success).Package!;
         Assert.Equal("Better Flashlight", pak.DisplayName);
         Assert.Equal(PackageKind.Mod, pak.Kind);
-        Assert.Equal(["Better Flashlight.pak"], pak.Artifacts.Select(a => a.RelativeTargetPath));
+        // pak 记的是相对游戏根的完整位置，不靠配置里的"MOD 路径"
+        Assert.Equal([Path.Combine("pak_mods", "Better Flashlight", "Better Flashlight.pak")],
+            pak.Artifacts.Select(a => a.RelativeTargetPath));
 
         // ② 松散文件 MOD：两个互斥选项，必须拆成两个包
         var looseResults = await f.Imports.ImportSingleAsync(CreateArchive("Leon Outfit", new()

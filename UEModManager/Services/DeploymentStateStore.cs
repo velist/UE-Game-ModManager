@@ -78,6 +78,47 @@ public sealed class DeploymentStateStore
         }
     }
 
+    /// <summary>
+    /// 某个游戏在所有"游戏根 + MOD 目录"组合下留下的部署清单。
+    ///
+    /// 清单按（游戏、游戏根、MOD 目录）分开存，MOD 目录一改，旧清单就没人再读 ——
+    /// 它名下的文件还留在游戏目录里，禁用、卸载都够不着。修复错位文件时要把这些都找出来。
+    /// 读不出来的清单跳过（不是这次要处理的，也不该让它挡住修复）。
+    /// </summary>
+    internal async Task<List<DeploymentState>> ReadAllForGameAsync(string hostGameName)
+    {
+        var states = new List<DeploymentState>();
+        if (!Directory.Exists(_directory)) return states;
+
+        foreach (var scope in Directory.EnumerateDirectories(_directory))
+        {
+            var path = Path.Combine(scope, "state.json");
+            if (!File.Exists(path)) continue;
+            try
+            {
+                var state = JsonSerializer.Deserialize<DeploymentState>(await File.ReadAllTextAsync(path), JsonOptions);
+                if (state == null || !string.Equals(state.HostGameName, hostGameName, StringComparison.OrdinalIgnoreCase)) continue;
+                // 目录名就是范围键：对不上说明清单被挪动或改过，不认
+                if (!string.Equals(ScopeKey(state), Path.GetFileName(scope), StringComparison.OrdinalIgnoreCase)) continue;
+                states.Add(state);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                _logger.LogWarning(ex, "跳过读不出来的部署清单: {Path}", path);
+            }
+        }
+        return states;
+    }
+
+    /// <summary>丢弃一份清单（名下文件已全部撤掉之后）。连同它保留的原始文件备份一起删。</summary>
+    internal void Discard(DeploymentState state)
+    {
+        var path = GetPath(state);
+        if (File.Exists(path)) File.Delete(path);
+        var originals = Path.Combine(_directory, ScopeKey(state), "Originals");
+        if (Directory.Exists(originals)) Directory.Delete(originals, recursive: true);
+    }
+
     internal async Task<IDisposable> LockAsync(DeploymentState state)
     {
         var path = GetPath(state);
