@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using UEModManager.Infrastructure;
 using UEModManager.Models;
 using UEModManager.Services.Detection;
+using UEModManager.Services.Games;
 using UEModManager.Services.Gta5;
 using UEModManager.Services.Persistence;
 using UEModManager.Services.Security;
@@ -55,21 +56,7 @@ namespace UEModManager.Services
 
         private static string? GetBuiltInGameIconPath(string gameName)
         {
-            var fileName = NormalizeGameName(gameName) switch
-            {
-                "黑神话悟空" => "black-myth-wukong.png",
-                "剑星" or "剑星 (CNS)" or "剑星(CNS)" or "剑星(CNS模式)" => "stellar-blade.png",
-                "光与影:33号远征队" => "clair-obscur-expedition-33.png",
-                "明末渊虚之羽" => "wuchang-fallen-feathers.png",
-                "影之刃零" => "phantom-blade-zero.png",
-                "暗黑破坏神4" => "diablo-iv.png",
-                "生化危机9" => "resident-evil-requiem.png",
-                "识质存在" => "pragmata.png",
-                "无主之地4" => "borderlands-4.png",
-                "死亡搁浅2" => "death-stranding-2.png",
-                "杀戮尖塔2" => "slay-the-spire-2.png",
-                _ => null
-            };
+            var fileName = GameRegistry.IconFileFor(gameName);
             if (fileName == null) return null;
 
             // 使用安装目录下的只读资源，首次启动和离线模式不依赖配置写入或网络请求。
@@ -349,26 +336,8 @@ namespace UEModManager.Services
         /// </summary>
         public List<string> GetAvailableGames()
         {
-            // 官网与管理器共享的常驻游戏列表，按社区热度 + 官网展示顺序排列。
-            var builtIn = new List<string>
-            {
-                "黑神话·悟空",
-                "剑星",
-                "剑星 (CNS)",
-                "光与影：33号远征队",
-                "明末·渊虚之羽",
-                "影之刃零",
-                "暗黑破坏神4",
-                "生化危机9",
-                "识质存在",
-                "无主之地4",
-                "死亡搁浅2",
-                "杀戮尖塔2",
-                Gta5Game.LegacyGameName,
-                Gta5Game.EnhancedGameName,
-                SkyrimGameName,
-                Cyberpunk2077GameName
-            };
+            // 官网与管理器共享的常驻游戏列表，顺序由 GameRegistry 决定（社区热度 + 官网展示顺序）。
+            var builtIn = new List<string>(GameRegistry.Names);
 
             foreach (var custom in GetCustomGames())
             {
@@ -761,37 +730,18 @@ namespace UEModManager.Services
 
         // ─── 引擎类型 ───
 
-        /// <summary>
-        /// 内置游戏名称集合（全部为 UE 引擎）。
-        /// </summary>
-        private static readonly HashSet<string> BuiltInGames = new()
-        {
-            "黑神话·悟空", "剑星", "剑星 (CNS)", "光与影：33号远征队", "明末·渊虚之羽", "影之刃零",
-            "暗黑破坏神4", "生化危机9", "识质存在", "无主之地4", "死亡搁浅2", "杀戮尖塔2",
-            Gta5Game.LegacyGameName, Gta5Game.EnhancedGameName,
-            SkyrimGameName, Cyberpunk2077GameName
-        };
-
-        public const string SkyrimGameName = "上古卷轴5 特别版";
-        public const string Cyberpunk2077GameName = "赛博朋克2077";
+        public const string SkyrimGameName = GameRegistry.SkyrimGameName;
+        public const string Cyberpunk2077GameName = GameRegistry.Cyberpunk2077GameName;
 
         /// <summary>
-        /// 获取指定游戏的引擎类型。内置游戏返回 UE，自定义游戏查配置。
+        /// 获取指定游戏的引擎类型。内置游戏取 GameRegistry 里登记的引擎，自定义游戏查配置。
         /// </summary>
         public EngineType GetEngineType(string gameName)
         {
             if (string.IsNullOrEmpty(gameName)) return EngineType.UnrealEngine;
 
-            // 非 UE 引擎的内置游戏
-            if (gameName == "杀戮尖塔2") return EngineType.Godot;
-            if (gameName == "死亡搁浅2") return EngineType.Decima;
-            if (gameName == "生化危机9" || gameName == "识质存在") return EngineType.REEngine;
-            if (gameName == "暗黑破坏神4") return EngineType.Diablo4Engine;
-            if (Gta5Game.IsGta5(gameName)) return EngineType.RageEngine;
-            if (gameName == SkyrimGameName) return EngineType.CreationEngine;
-            if (gameName == Cyberpunk2077GameName) return EngineType.REDengine;
-
-            if (IsBuiltInGame(gameName)) return EngineType.UnrealEngine;
+            // 内置游戏的引擎写在 GameRegistry 的条目里；自定义游戏查配置
+            if (GameRegistry.Find(gameName) is { } builtIn) return builtIn.Engine;
 
             Config.GameEngines ??= new Dictionary<string, string>();
             var engineEntry = Config.GameEngines.FirstOrDefault(entry =>
@@ -882,7 +832,7 @@ namespace UEModManager.Services
             => !string.IsNullOrWhiteSpace(name) && IsBuiltInGame(name.Trim());
 
         private static bool IsBuiltInGame(string name)
-            => BuiltInGames.Contains(name, StringComparer.OrdinalIgnoreCase);
+            => GameRegistry.IsBuiltIn(name);
 
         /// <summary>
         /// 校验会参与配置/方案/包索引文件名拼接的游戏名。
