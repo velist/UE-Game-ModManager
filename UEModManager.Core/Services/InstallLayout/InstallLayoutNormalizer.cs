@@ -84,9 +84,13 @@ namespace UEModManager.Services.InstallLayout
         /// 保留安装布局的包里，位于子目录中的图片是 MOD 自己的资源（UE4SS 脚本 MOD 的贴图、图标），
         /// 必须跟着装进游戏；只有包根上的图片才可能是给人看的预览图。
         /// </summary>
+        /// <remarks>
+        /// "带目录的图片是载荷"这条判定本身只有一处：<see cref="Detection.ArtifactTypeDetector.ForInstalledPayload"/>
+        /// （RE 的 <c>reframework/images/*.png</c>、UE4SS MOD 的贴图走的是同一条）。这里只多一个前提：包保留安装布局。
+        /// </remarks>
         public static ArtifactType EffectiveArtifactType(ArtifactType declared, string? relativeTargetPath, bool preservesInstallLayout)
-            => declared == ArtifactType.PreviewImage && preservesInstallLayout && Split(relativeTargetPath).Length > 1
-                ? ArtifactType.Other
+            => preservesInstallLayout
+                ? Detection.ArtifactTypeDetector.ForInstalledPayload(declared, relativeTargetPath)
                 : declared;
 
         /// <summary>

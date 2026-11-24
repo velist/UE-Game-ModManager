@@ -298,6 +298,30 @@ public class InstallLayoutNormalizerTests
         => Assert.Equal(ArtifactType.PreviewImage,
             InstallLayoutNormalizer.EffectiveArtifactType(ArtifactType.PreviewImage, @"a\b.png", preservesInstallLayout: false));
 
+    /// <summary>
+    /// 图片归属只有一条规则，两个入口给出的结论必须一致：
+    /// RE 的 reframework/images/*.png 与 UE4SS 脚本 MOD 的贴图都要装进游戏，包根上的图片才是预览图。
+    /// </summary>
+    [Theory]
+    [InlineData(@"reframework\images\GraceModular\ModPanel.png", ArtifactType.Other)]
+    [InlineData("reframework/images/GraceModular/ModPanel.png", ArtifactType.Other)]
+    [InlineData(@"ue4ss\Mods\PBZCompassMap\compass\north.png", ArtifactType.Other)]
+    [InlineData(@"Data\textures\armor.png", ArtifactType.Other)]
+    [InlineData("preview.jpg", ArtifactType.PreviewImage)]
+    [InlineData(@"\preview.jpg", ArtifactType.PreviewImage)]
+    [InlineData("", ArtifactType.PreviewImage)]
+    [InlineData(null, ArtifactType.PreviewImage)]
+    public void 带目录的图片是载荷_导入与部署前归位用的是同一条规则(string? path, ArtifactType expected)
+    {
+        Assert.Equal(expected, InstallLayoutNormalizer.EffectiveArtifactType(
+            ArtifactType.PreviewImage, path, preservesInstallLayout: true));
+        Assert.Equal(expected, UEModManager.Services.Detection.ArtifactTypeDetector.ForInstalledPayload(
+            ArtifactType.PreviewImage, path));
+        // 不是图片的类型两边都不改
+        Assert.Equal(ArtifactType.PluginFile, InstallLayoutNormalizer.EffectiveArtifactType(
+            ArtifactType.PluginFile, path, preservesInstallLayout: true));
+    }
+
     [Fact]
     public void ScriptModFolders_按标志文件认出MOD文件夹_用于保护里面的enabled_txt()
     {

@@ -863,7 +863,7 @@ namespace UEModManager.Services
                         FileHash = hash,
                         // 保留安装布局的包（整体导入的文件夹 / 压缩包，或布局规则逐文件给出位置的包）里，
                         // 带目录的图片是 MOD 的资源（脚本界面图、贴图），不是预览图：记成预览图部署时会被整批跳过。
-                        // 只有包根上的图片才当预览图。
+                        // 只有包根上的图片才当预览图。规则只有一处：ArtifactTypeDetector.ForInstalledPayload。
                         ArtifactType = InstallLayoutNormalizer.EffectiveArtifactType(
                             DetectArtifactType(file), relativePath, package.PreservesInstallLayout),
                     });

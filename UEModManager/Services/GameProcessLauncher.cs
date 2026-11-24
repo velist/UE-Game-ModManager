@@ -18,7 +18,7 @@ namespace UEModManager.Services
 
     /// <summary>
     /// 这次实际要运行的程序，与游戏主程序（<c>LaunchContext.ExecutablePath</c>）不同时才需要给：
-    /// 装了 SKSE 的上古卷轴5 要运行的是 <c>skse64_loader.exe</c>，赛博朋克2077 的工作目录是 <c>bind</c>。
+    /// 装了 SKSE 的上古卷轴5 要运行的是 <c>skse64_loader.exe</c>，赛博朋克2077 的工作目录是 <c>bin\x64</c>。
     /// </summary>
     /// <param name="ExecutablePath">要运行的程序完整路径。</param>
     /// <param name="WorkingDirectory">它的工作目录。</param>
