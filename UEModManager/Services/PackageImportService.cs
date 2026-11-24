@@ -14,6 +14,7 @@ using UEModManager.Services.Conflict;
 using UEModManager.Services.Detection;
 using UEModManager.Services.Import;
 using UEModManager.Services.Gta5.Rpf;
+using UEModManager.Services.InstallLayout;
 using UEModManager.Services.Security;
 using UEModManager.Localization;
 using IOPath = System.IO.Path;
@@ -29,6 +30,12 @@ namespace UEModManager.Services
         public Package? Package { get; init; }
         public string? ErrorMessage { get; init; }
         public List<PackageArtifact> Artifacts { get; init; } = [];
+
+        /// <summary>
+        /// 导入成功、但这个包装不到游戏会读取的位置时的说明（可直接展示给玩家）。
+        /// 以前这类包照样显示「导入成功 / 部署成功」，玩家只看到 MOD 不生效。
+        /// </summary>
+        public string? Warning { get; init; }
     }
 
     /// <summary>
@@ -114,6 +121,14 @@ namespace UEModManager.Services
         /// <summary>解压 / 文件夹产物的筛选：GTA5 额外保留 RAGEPluginHook.exe。</summary>
         private bool ShouldImportExtracted(string filePath)
             => IsGta5 ? Gta5ModLayout.ShouldImport(filePath) : ArchiveImportPolicy.ShouldImport(filePath);
+
+        /// <summary>
+        /// 安装锚点目录名 = 引擎的 + 当前游戏的（影之刃零的 platform、UE 的 ue4ss）。
+        /// 少了游戏那部分，<c>platform/steam/ue4ss/…</c> 的 platform 会被当成包装目录剥掉，
+        /// 文件落到 <c>steam/ue4ss/…</c>，游戏永远读不到。
+        /// </summary>
+        private IReadOnlySet<string> InstallAnchors
+            => _gameConfig.CurrentInstallLayoutRules.AnchorNames(EngineConfig.InstallAnchors);
 
         // ─── 主导入入口 ───
 
@@ -791,26 +806,45 @@ namespace UEModManager.Services
                     ? files.Select(f => ArchiveTargetPathResolver.ResolveRelativePath(f, tempDir)).ToList()
                     : files.Select(IOPath.GetFileName).ToList();
                 var commonPrefix = keepDirectoryStructure
-                    ? ArchiveTargetPathResolver.StripCommonPrefix(relativePaths, EngineConfig.InstallAnchors)
+                    ? ArchiveTargetPathResolver.StripCommonPrefix(relativePaths, InstallAnchors)
                     : string.Empty;
+                // 共有的那层目录如果正是脚本 MOD 文件夹本身（X/Scripts/main.lua 的 X），它是 MOD 名而不是包装：
+                // 剥掉后只剩 Scripts/main.lua，再也不知道该装进 ue4ss/Mods 下的哪个文件夹。
+                if (commonPrefix.Length > 0
+                    && InstallLayoutNormalizer.ScriptModFolders(relativePaths, _gameConfig.CurrentInstallLayoutRules)
+                        .Contains(commonPrefix, StringComparer.OrdinalIgnoreCase))
+                    commonPrefix = string.Empty;
 
-                foreach (var file in files)
+                // 每个文件的安装位置，与 files 一一对应；null 表示这个文件不落位。
+                IReadOnlyList<string?> plannedPaths;
+                var layoutRules = _gameConfig.CurrentInstallLayoutRules;
+                if (targetPaths != null)
                 {
-                    string relativePath;
-                    if (targetPaths != null)
-                    {
-                        // 布局规则已经给出了相对游戏根的安装位置，不再走通用推断。
-                        if (!targetPaths.TryGetValue(file, out var planned)) continue;
-                        relativePath = planned;
-                    }
-                    else
-                    {
-                        relativePath = keepDirectoryStructure
+                    // 布局规则（RE / GTA5 / 游戏根布局）已经逐文件给出了相对游戏根的安装位置，
+                    // 不再走通用推断，也不再套加载器归位。表里查不到的文件不落位。
+                    plannedPaths = files
+                        .Select(file => targetPaths.TryGetValue(file, out var planned) ? planned : null)
+                        .ToList();
+                }
+                else
+                {
+                    IReadOnlyList<string> inferred = files
+                        .Select(file => keepDirectoryStructure
                             ? ArchiveTargetPathResolver.Resolve(file, tempDir, true, commonPrefix)
-                            : IOPath.GetFileName(file);
-                    }
+                            : IOPath.GetFileName(file))
+                        .ToList();
+                    // 归位到「相对插件根」的安装位置：剥掉游戏本体目录及之前的层级、ue4ss 之前的包装目录，
+                    // 散装的 UE4SS MOD 文件夹收进 ue4ss/Mods/。玩家自己填了安装子目录时位置由玩家定，不动。
+                    if (keepDirectoryStructure && package.TargetRootPath == null)
+                        inferred = InstallLayoutNormalizer.Normalize(inferred, layoutRules);
+                    plannedPaths = inferred;
+                }
 
-                    relativePath = ArchiveTargetPathResolver.NormalizeGameRelativePath(relativePath);
+                for (var fileIndex = 0; fileIndex < files.Count; fileIndex++)
+                {
+                    var file = files[fileIndex];
+                    if (plannedPaths[fileIndex] is not { } plannedPath) continue;
+                    var relativePath = ArchiveTargetPathResolver.NormalizeGameRelativePath(plannedPath);
                     if (string.IsNullOrWhiteSpace(relativePath)) continue;
 
                     var (relPath, hash, size) = await StoreAsync(packageName, file, relativePath);
@@ -827,11 +861,11 @@ namespace UEModManager.Services
                         FileName = IOPath.GetFileName(file),
                         FileSize = size,
                         FileHash = hash,
-                        // 布局规则点名要装的带目录图片是载荷（脚本界面图、贴图），不是包的预览图。
-                        // 只对布局规则给出位置的包这样做：通用推断的包里，带目录的图片多半是作者附的截图。
-                        ArtifactType = targetPaths != null
-                            ? ArtifactTypeDetector.ForInstalledPayload(DetectArtifactType(file), relativePath)
-                            : DetectArtifactType(file),
+                        // 保留安装布局的包（整体导入的文件夹 / 压缩包，或布局规则逐文件给出位置的包）里，
+                        // 带目录的图片是 MOD 的资源（脚本界面图、贴图），不是预览图：记成预览图部署时会被整批跳过。
+                        // 只有包根上的图片才当预览图。
+                        ArtifactType = InstallLayoutNormalizer.EffectiveArtifactType(
+                            DetectArtifactType(file), relativePath, package.PreservesInstallLayout),
                     });
                 }
 
@@ -865,7 +899,11 @@ namespace UEModManager.Services
 
                 await RegisterAsync(package);
 
-                return new PackageImportResult { Success = true, Package = package };
+                return new PackageImportResult
+                {
+                    Success = true, Package = package,
+                    Warning = InstallPlacementText.Describe(InstallPlacementAnalyzer.Analyze(package, layoutRules))
+                };
             });
         }
 
@@ -912,7 +950,11 @@ namespace UEModManager.Services
 
                 await RegisterAsync(package);
 
-                return new PackageImportResult { Success = true, Package = package };
+                return new PackageImportResult
+                {
+                    Success = true, Package = package,
+                    Warning = InstallPlacementText.Describe(InstallPlacementAnalyzer.Analyze(package, _gameConfig.CurrentInstallLayoutRules))
+                };
             });
         }
 
@@ -1027,7 +1069,7 @@ namespace UEModManager.Services
             // 而是"这一个 MOD 自带游戏目录层级"（用户单独拖入解压后的「超级识破」文件夹，
             // 或压缩包内容直接是 b1\Binaries\...）。退回单单元，用压缩包名 / 文件夹名命名，
             // 否则包名会变成 b1，第二个这样的 MOD 变成 b1_2，真名全丢。
-            if (multiUnit && ArchiveImportUnitResolver.LooksLikeSingleModLayout(units, EngineConfig.InstallAnchors))
+            if (multiUnit && ArchiveImportUnitResolver.LooksLikeSingleModLayout(units, InstallAnchors))
             {
                 _logger.LogWarning(
                     "导入 {Name}: 顶层目录 {Units} 命中安装锚点，按「整个输入就是一个 MOD」处理，" +
@@ -1425,12 +1467,17 @@ namespace UEModManager.Services
             // 安装锚点名录是现成的判据 —— 与 ArchiveImportUnitResolver 判断
             // "这一层是包装还是安装位置"用的是同一套词汇。
             var wrapped = topLevelDirectories.Count == 1
-                && !ArchiveTargetPathResolver.IsInstallAnchor(topLevelDirectories[0], EngineConfig.InstallAnchors);
+                && !ArchiveTargetPathResolver.IsInstallAnchor(topLevelDirectories[0], InstallAnchors);
+            // 脚本 MOD 文件夹（X/Scripts/main.lua 的 X）里的 txt 不是说明：enabled.txt 是 UE4SS 的启用标记，
+            // 丢了它 MOD 根本不会被加载；points.txt 这类是 MOD 自己的数据。
+            var scriptModFolders = InstallLayoutNormalizer.ScriptModFolders(
+                unitFiles.Select(f => Path.GetRelativePath(rootDirectory, f)), _gameConfig.CurrentInstallLayoutRules);
             // REFramework 的 reframework_revision.txt 是版本标记，不是说明：
             // 丢掉它就再也判断不出装的是哪一版、要不要更新。
             var attachments = unitFiles
                 .Where(f => SharedComponentClassifier.IsAttachment(
                     Path.GetRelativePath(rootDirectory, f), wrapped))
+                .Where(f => !InstallLayoutNormalizer.IsInsideAny(Path.GetRelativePath(rootDirectory, f), scriptModFolders))
                 .Where(f => !(IsReEngine && string.Equals(Path.GetFileName(f),
                     Loaders.REFrameworkLoader.RevisionFileName, StringComparison.OrdinalIgnoreCase)))
                 .ToList();

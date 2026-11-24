@@ -36,6 +36,8 @@ namespace UEModManager.Services
         private readonly string _vfsWorkRoot;
         private readonly string _vfsCaptureRoot;
         private readonly string _vfsLogFile;
+        private readonly GameProcessLauncher _processLauncher;
+        private int _launching;
 
         /// <summary>启动步骤进度变化事件。</summary>
         public event Action<LaunchStep>? StepChanged;
@@ -74,6 +76,28 @@ namespace UEModManager.Services
             VfsLaunchService? vfsLaunch = null,
             SkyrimPluginsService? skyrimPlugins = null,
             string? vfsStorageRoot = null)
+            : this(logger, gameConfig, profileService, viewBuilder, deployPlanner,
+                deployService, conflictModule, sessionLogDirectory,
+                new WindowsGameLaunchPlatform(), LaunchWatchTimings.Default,
+                vfsLaunch, skyrimPlugins, vfsStorageRoot)
+        {
+        }
+
+        /// <summary>测试用：替换掉"起进程 / 看进程 / 等待"这些系统接口，不会真的启动任何程序。</summary>
+        public LaunchOrchestrator(
+            ILogger<LaunchOrchestrator> logger,
+            GameConfigService gameConfig,
+            ProfileService profileService,
+            ResolvedViewBuilder viewBuilder,
+            DeploymentPlanner deployPlanner,
+            DeploymentService deployService,
+            ConflictModuleService conflictModule,
+            string sessionLogDirectory,
+            IGameLaunchPlatform launchPlatform,
+            LaunchWatchTimings watchTimings,
+            VfsLaunchService? vfsLaunch = null,
+            SkyrimPluginsService? skyrimPlugins = null,
+            string? vfsStorageRoot = null)
         {
             _logger = logger;
             _gameConfig = gameConfig;
@@ -91,6 +115,7 @@ namespace UEModManager.Services
             // 新增文件区与启动器日志默认在用户数据目录；测试传入独立目录，不碰开发者真实的 %LOCALAPPDATA%。
             _vfsCaptureRoot = vfsStorageRoot ?? AppPaths.OverwritesRoot;
             _vfsLogFile = Path.Combine(vfsStorageRoot ?? AppPaths.LogsDirectory, "vfs-launcher.log");
+            _processLauncher = new GameProcessLauncher(logger, launchPlatform, watchTimings);
             AppPaths.TryEnsureDirectory(_sessionLogDir);
         }
 
@@ -119,17 +144,71 @@ namespace UEModManager.Services
                 ExecutablePath = executable,
                 WorkingDirectory = gameRoot,
                 LaunchArguments = arguments,
+                // GTA5 的启动入口与 -nobattleye 是规则定死的：必须原样运行，不能交给 Steam
+                RequiresExactProgram = Gta5Game.IsGta5(_gameConfig.CurrentGameName),
                 DeploymentMode = _gameConfig.CurrentEngineProfile.DeploymentMode
             };
         }
 
         /// <summary>
+        /// 当前游戏这一次会怎么启动（经 Steam 还是直接运行 exe）。只读清单、不启动任何东西，界面用它显示启动方式。
+        /// </summary>
+        /// <remarks>
+        /// 以下情形一律直接运行、界面不给「改为通过 Steam 启动」：虚拟加载（由 AiVfsLauncher 拉起游戏）、
+        /// 要启动的是加载器而不是游戏主程序（装了 SKSE 的上古卷轴5）、启动入口由游戏规则指定（GTA5）。
+        /// 这里还没有最终视图，加载器只看游戏目录里现在有没有；真正启动时
+        /// <see cref="ResolveLaunchTarget"/> 还会把"这次才部署进去"的也算上。
+        /// </remarks>
+        public GameLaunchPlan ResolveLaunchPlan(LaunchContext? context = null)
+        {
+            context ??= BuildContext();
+            var mustRunExactProgram = context.UsesVirtualDeployment
+                || LaunchTargetPolicy.MustRunExactProgram(
+                    context.ExecutablePath,
+                    ResolveLaunchExecutable(context, _gameConfig.CurrentEngineProfile, view: null),
+                    context.RequiresExactProgram);
+            return _processLauncher.ResolvePlan(
+                context, _gameConfig.IsDirectLaunchPreferred(context.GameName), mustRunExactProgram);
+        }
+
+        /// <summary>
         /// 执行完整启动流水线。
+        ///
+        /// 同一时刻只跑一条：上一次还在部署或还在等游戏出现时再点，直接返回一个"正在启动"的失败会话，
+        /// 不重复部署、也不重复拉起游戏（该会话不进历史、不落盘）。
         /// </summary>
         public async Task<LaunchSession> LaunchAsync(LaunchContext? context = null)
         {
             context ??= BuildContext();
 
+            if (System.Threading.Interlocked.CompareExchange(ref _launching, 1, 0) != 0)
+            {
+                _logger.LogInformation("Launch request ignored: a launch is already in progress");
+                return new LaunchSession
+                {
+                    GameName = context.GameName,
+                    ProfileName = context.ProfileName,
+                    ExecutablePath = context.ExecutablePath,
+                    Success = false,
+                    FailureReason = LaunchInProgressMessage
+                };
+            }
+
+            try
+            {
+                return await RunPipelineAsync(context);
+            }
+            finally
+            {
+                System.Threading.Interlocked.Exchange(ref _launching, 0);
+            }
+        }
+
+        /// <summary>重复点击启动时返回的说明。</summary>
+        public const string LaunchInProgressMessage = "游戏正在启动中，请稍等片刻。";
+
+        private async Task<LaunchSession> RunPipelineAsync(LaunchContext context)
+        {
             var session = new LaunchSession
             {
                 GameName = context.GameName,
@@ -162,7 +241,8 @@ namespace UEModManager.Services
                         StepChanged?.Invoke(step);
 
                         session.Success = false;
-                        session.FailureReason = $"步骤「{step.DisplayName}」失败: {step.Message}";
+                        // 启动这一步自己写了给玩家看的原因和下一步，不要盖掉
+                        session.FailureReason ??= $"步骤「{step.DisplayName}」失败: {step.Message}";
                         _logger.LogWarning("Launch aborted at step {Step}: {Message}", step.DisplayName, step.Message);
                         break;
                     }
@@ -186,9 +266,11 @@ namespace UEModManager.Services
                 }
             }
 
-            // 如果所有步骤都通过且有 LaunchProcess 步骤已 Passed，标记成功
-            if (!session.Steps.Any(s => s.Status == LaunchStepStatus.Failed))
-                session.Success = true;
+            // 只有确实看到游戏在运行才算成功：进程起来又秒退、交给 Steam 后迟迟不见游戏，都不是成功。
+            session.Success = session.Outcome == LaunchOutcome.Running
+                              && !session.Steps.Any(s => s.Status == LaunchStepStatus.Failed);
+            if (!session.Success && string.IsNullOrEmpty(session.FailureReason))
+                session.FailureReason = "游戏没有启动起来";
 
             // 记录会话
             LastSession = session;
@@ -198,7 +280,10 @@ namespace UEModManager.Services
             await SaveSessionAsync(session);
 
             _logger.LogInformation("Launch session {Id}: {Result}",
-                session.Id, session.Success ? "SUCCESS" : $"FAILED - {session.FailureReason}");
+                session.Id,
+                session.Success ? "SUCCESS"
+                    : session.Outcome == LaunchOutcome.NotConfirmed ? $"UNCONFIRMED - {session.FailureReason}"
+                    : $"FAILED - {session.FailureReason}");
 
             return session;
         }
@@ -235,9 +320,10 @@ namespace UEModManager.Services
                 LaunchStepType.BuildResolvedView => await BuildView(step, context, session, preparation),
                 LaunchStepType.Deploy => await DeployIfNeeded(step, preparation),
                 LaunchStepType.ConflictCheck => await CheckConflicts(step, context),
+                // 虚拟加载由 AiVfsLauncher 拉起游戏（钩子要在游戏进程里），不经 Steam，也不走下面的启动方式决策
                 LaunchStepType.LaunchProcess => context.UsesVirtualDeployment
                     ? await LaunchVirtualAsync(step, session, preparation)
-                    : LaunchProcess(step, context, session, preparation),
+                    : await LaunchProcessAsync(step, context, session, preparation),
                 _ => true
             };
         }
@@ -378,25 +464,34 @@ namespace UEModManager.Services
         /// 决定实际启动的程序：引擎声明了优先启动的加载器（SKSE）且它在游戏目录里、或这次会被部署进去时用它。
         /// 游戏根布局的游戏以主程序所在目录为工作目录（2077 是 bin 下的 x64），其余沿用原设置。
         /// </summary>
-        private static void ResolveLaunchTarget(LaunchContext context, EngineProfile engine, ResolvedView view,
+        private static void ResolveLaunchTarget(LaunchContext context, EngineProfile engine, ResolvedView? view,
             LaunchPreparation preparation)
         {
-            var executable = context.ExecutablePath;
-            foreach (var relative in context.SkipPreferredLauncher ? [] : engine.PreferredLaunchExecutables)
-            {
-                if (string.IsNullOrEmpty(context.GameRootPath)) break;
-                var candidate = Path.GetFullPath(Path.Combine(context.GameRootPath, relative));
-                if (File.Exists(candidate) || view.Entries.Any(e =>
-                        string.Equals(Path.GetFullPath(e.TargetAbsolutePath), candidate, StringComparison.OrdinalIgnoreCase)))
-                {
-                    executable = candidate;
-                    break;
-                }
-            }
+            var executable = ResolveLaunchExecutable(context, engine, view);
             preparation.LaunchExecutable = executable;
             preparation.LaunchWorkingDirectory = engine.GameRootExecutable != null
                 ? Path.GetDirectoryName(executable) ?? context.WorkingDirectory
                 : context.WorkingDirectory;
+        }
+
+        /// <summary>
+        /// 这次实际要运行的程序：引擎声明的加载器（<see cref="EngineProfile.PreferredLaunchExecutables"/>）
+        /// 在游戏目录里、或在这次要部署的视图里时用它，否则就是游戏主程序。
+        /// <paramref name="view"/> 为 null 时只看磁盘（界面显示启动方式时还没有视图）。
+        /// </summary>
+        private static string ResolveLaunchExecutable(LaunchContext context, EngineProfile engine, ResolvedView? view)
+        {
+            foreach (var relative in context.SkipPreferredLauncher ? [] : engine.PreferredLaunchExecutables)
+            {
+                if (string.IsNullOrEmpty(context.GameRootPath)) break;
+                var candidate = Path.GetFullPath(Path.Combine(context.GameRootPath, relative));
+                if (File.Exists(candidate) || (view != null && view.Entries.Any(e =>
+                        string.Equals(Path.GetFullPath(e.TargetAbsolutePath), candidate, StringComparison.OrdinalIgnoreCase))))
+                {
+                    return candidate;
+                }
+            }
+            return context.ExecutablePath;
         }
 
         private static bool UsesSkseLoader(LaunchPreparation preparation)
@@ -448,56 +543,94 @@ namespace UEModManager.Services
             var handle = await _vfsLaunch.StartAsync(plan, Path.Combine(_vfsWorkRoot, plan.InstanceName));
             session.CanFallbackToCopy = handle.Verdict.CanFallbackToCopy;
             session.SuspectedAntivirus = handle.Verdict.SuspectedAntivirus;
+            // 虚拟加载恒为"管理器直接拉起"，不存在改走 Steam 的选项（CanUseSteam 保持 false）
+            session.LaunchMethod = GameLaunchMethod.DirectExecutable;
 
             if (!handle.Verdict.GameStarted)
             {
+                session.Outcome = LaunchOutcome.Failed;
                 step.Message = handle.Verdict.PlayerMessage;
                 return false;
             }
 
+            // 启动器的结论就是"游戏进程起来了"：会话成功与否只看 Outcome
+            session.Outcome = LaunchOutcome.Running;
             session.ProcessId = handle.Report?.RootProcessId;
             step.Message = session.ProcessId is { } pid ? $"PID {pid}" : "已启动";
             _logger.LogInformation("Game launched via VFS: PID {Pid}, {Path}", session.ProcessId, session.ExecutablePath);
             return true;
         }
 
-        private bool LaunchProcess(LaunchStep step, LaunchContext context, LaunchSession session, LaunchPreparation preparation)
+        /// <summary>
+        /// 拉起游戏并确认它真的在运行（复制部署；虚拟加载见 <see cref="LaunchVirtualAsync"/>）。
+        ///
+        /// 此前这里直接 Process.Start 游戏 exe，只要拿到进程对象就记成功。装在 Steam 里的游戏被直接运行时，
+        /// Steam 客户端会接管（弹回 Steam、甚至重启 Steam），那个进程随即退出，游戏并没有出现 ——
+        /// 而管理器仍然显示"启动成功"。现在装在 Steam 库里的游戏默认交给 Steam 启动，并且看到游戏进程才算成功。
+        ///
+        /// **只有要启动的是游戏主程序时才交给 Steam。** 这次要运行的是加载器（装了 SKSE 的上古卷轴5 运行
+        /// <c>skse64_loader.exe</c>）或游戏规定的启动入口（GTA5 的 <c>PlayGTAV.exe -nobattleye</c>）时，
+        /// 一律原样直接运行那个程序：Steam 只会启动游戏主程序，加载器就被绕过去了。判定在 Core 的
+        /// <see cref="LaunchTargetPolicy"/>。
+        /// </summary>
+        private async Task<bool> LaunchProcessAsync(
+            LaunchStep step, LaunchContext context, LaunchSession session, LaunchPreparation preparation)
         {
-            try
+            if (preparation.SkyrimPluginOrder != null && _skyrimPlugins != null)
             {
-                if (preparation.SkyrimPluginOrder != null && _skyrimPlugins != null)
+                try
+                {
                     _skyrimPlugins.WriteGameFile(preparation.SkyrimPluginOrder);
-
-                var psi = new ProcessStartInfo
-                {
-                    FileName = preparation.LaunchExecutable ?? context.ExecutablePath,
-                    WorkingDirectory = preparation.LaunchWorkingDirectory ?? context.WorkingDirectory,
-                    UseShellExecute = true
-                };
-
-                if (!string.IsNullOrEmpty(context.LaunchArguments))
-                    psi.Arguments = context.LaunchArguments;
-
-                foreach (var (key, value) in context.EnvironmentVariables)
-                    psi.Environment[key] = value;
-
-                var process = Process.Start(psi);
-                if (process != null)
-                {
-                    session.ProcessId = process.Id;
-                    step.Message = $"PID {process.Id}";
-                    _logger.LogInformation("Game launched: PID {Pid}, {Path}", process.Id, context.ExecutablePath);
-                    return true;
                 }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    step.Message = ex.Message;
+                    return false;
+                }
+            }
 
-                step.Message = "进程启动返回 null";
-                return false;
-            }
-            catch (Exception ex)
+            // 跳过了"构建视图"那一步（SkipDeployCheck）时还没人定过启动目标：按磁盘现状定，
+            // 不能因为少跑一步就退回游戏主程序、把加载器绕过去。
+            if (preparation.LaunchExecutable == null)
+                ResolveLaunchTarget(context, _gameConfig.CurrentEngineProfile, view: null, preparation);
+
+            var target = new GameLaunchTarget(
+                preparation.LaunchExecutable ?? context.ExecutablePath,
+                preparation.LaunchWorkingDirectory ?? context.WorkingDirectory);
+            var preferDirect = _gameConfig.IsDirectLaunchPreferred(context.GameName);
+            var result = await _processLauncher.LaunchAsync(context, preferDirect, message =>
             {
-                step.Message = ex.Message;
-                return false;
+                step.Message = message;
+                StepChanged?.Invoke(step);
+            }, target);
+
+            session.LaunchMethod = result.Plan.Method;
+            session.SteamAppId = result.Plan.Method == GameLaunchMethod.Steam ? result.Plan.SteamAppId : 0;
+            session.CanUseSteam = result.Plan.CanUseSteam;
+            session.Outcome = result.Outcome;
+            session.ProcessId = result.ProcessId;
+
+            var text = LaunchOutcomeText.Describe(result.Outcome, result.Plan.Method, result.Plan.CanUseSteam);
+            if (result.Outcome == LaunchOutcome.Running)
+            {
+                step.Message = result.Plan.Method == GameLaunchMethod.Steam
+                    ? $"Steam AppID {result.Plan.SteamAppId}"
+                    : $"PID {result.ProcessId}";
+                return true;
             }
+
+            step.Message = string.IsNullOrEmpty(result.Error) ? text.Title : result.Error;
+            session.FailureReason = string.IsNullOrEmpty(result.Error)
+                ? $"{text.Title}：{text.Detail}"
+                : $"{text.Title}：{result.Error}";
+
+            // "没确认"不是失败：游戏很可能稍后就出现，步骤标成警告而不是红叉。
+            if (result.Outcome == LaunchOutcome.NotConfirmed)
+            {
+                step.Status = LaunchStepStatus.Warning;
+                return true;
+            }
+            return false;
         }
 
         // ─── 辅助 ───

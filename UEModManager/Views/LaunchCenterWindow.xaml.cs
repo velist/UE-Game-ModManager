@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using UEModManager.Infrastructure;
 using UEModManager.Services;
 using UEModManager.Services.Conflict;
+using UEModManager.Services.Launch;
 using UEModManager.ViewModels;
 
 namespace UEModManager.Views
@@ -60,8 +61,18 @@ namespace UEModManager.Views
             LastLaunchText.Text = _vm.LastLaunchInfo;
             ModCountText.Text = _vm.ModCountInfo;
             LastEventText.Text = UiText.Interpolate($"上次事件: {_vm.LastEventInfo}");
+            UpdateLaunchMethod();
 
             RebuildCheckList();
+        }
+
+        private void UpdateLaunchMethod()
+        {
+            LaunchMethodText.Text = _vm.LaunchMethodInfo;
+            SwitchLaunchMethodLink.Text = _vm.SwitchLaunchMethodText;
+            SwitchLaunchMethodLink.Visibility = string.IsNullOrEmpty(_vm.SwitchLaunchMethodText)
+                ? Visibility.Collapsed
+                : Visibility.Visible;
         }
 
         private void RebuildCheckList()
@@ -243,6 +254,10 @@ namespace UEModManager.Views
                     case nameof(LaunchViewModel.ConflictGroupCount):
                         RebuildCheckList();
                         break;
+                    case nameof(LaunchViewModel.LaunchMethodInfo):
+                    case nameof(LaunchViewModel.SwitchLaunchMethodText):
+                        UpdateLaunchMethod();
+                        break;
                     // 预检失败同样要重画：失败时 ConflictGroupCount 停在 0 不会触发上面那条，
                     // 清单就会一直显示预置的"无 MOD 冲突"
                     case nameof(LaunchViewModel.ConflictPreCheckError):
@@ -258,16 +273,26 @@ namespace UEModManager.Views
             SafeEvent.Run(this, () => RunLaunchAsync(skipPreferredLauncher: false), null, UiText.Get("启动游戏"));
         }
 
+        /// <summary>
+        /// 点一次「启动」的完整流程。每种拦路的情况最多替玩家处理一次再重试，免得来回弹框：
+        /// 虚拟加载失败 → 可改用复制方式；老滚缺前置 → 一键补上；SKSE 版本不匹配 → 可先不用 SKSE；
+        /// 游戏程序秒退且装在 Steam 里 → 可改为通过 Steam 启动。
+        ///
+        /// 最后一种只会出现在"直接运行游戏主程序"时：走虚拟加载、运行加载器（skse64_loader）或
+        /// 游戏规定入口（GTA5）的启动不能交给 Steam，VM 不会给出 <see cref="LaunchAdvice.SwitchToSteam"/>。
+        /// </summary>
         private async System.Threading.Tasks.Task RunLaunchAsync(bool skipPreferredLauncher)
         {
             if (_vm.IsLaunching) return;
 
+            var forceCopy = false;
             ProgressText.Text = skipPreferredLauncher ? UiText.Get("正在不通过 SKSE 启动...") : UiText.Get("正在启动...");
             var session = await _vm.LaunchGameAsync(skipPreferredLauncher: skipPreferredLauncher);
 
             if (session is { Success: false, UsedVirtualDeployment: true, CanFallbackToCopy: true }
                 && OfferCopyFallback(session))
             {
+                forceCopy = true;
                 ProgressText.Text = UiText.Get("正在用复制方式启动...");
                 session = await _vm.LaunchGameAsync(forceCopyDeployment: true, skipPreferredLauncher: skipPreferredLauncher);
             }
@@ -280,7 +305,7 @@ namespace UEModManager.Views
                     && await GameSupportPrompts.OfferPluginFixAsync(this, report.Plugins, EnablePackagesAsync))
                 {
                     ProgressText.Text = UiText.Get("前置已补上，正在重新启动...");
-                    session = await _vm.LaunchGameAsync(skipPreferredLauncher: skipPreferredLauncher);
+                    session = await _vm.LaunchGameAsync(forceCopyDeployment: forceCopy, skipPreferredLauncher: skipPreferredLauncher);
                 }
             }
             if (session is { Success: false, Blocker: Models.LaunchBlocker.SkseVersionMismatch })
@@ -289,22 +314,40 @@ namespace UEModManager.Views
                 if (report.Skse != null
                     && GameSupportPrompts.AskSkseMismatch(this, report.Skse) == SkseMismatchChoice.LaunchWithoutSkse)
                 {
+                    skipPreferredLauncher = true;
                     ProgressText.Text = UiText.Get("正在不通过 SKSE 启动...");
-                    session = await _vm.LaunchGameAsync(skipPreferredLauncher: true);
+                    session = await _vm.LaunchGameAsync(forceCopyDeployment: forceCopy, skipPreferredLauncher: true);
                 }
             }
 
-            if (session != null)
+            // 游戏程序秒退且这款游戏装在 Steam 里：一键改为通过 Steam 启动并重试一次。
+            // "已通知 Steam 但还没看到游戏"不弹框 —— 游戏很可能马上就出现，说明留在窗口里即可。
+            if (session is { Success: false } && _vm.LastAdvice == LaunchAdvice.SwitchToSteam)
             {
                 RebuildCheckList();
-                UpdateUI();
+                RefreshAfterLaunch();
 
-                if (session.Success)
-                {
-                    // 启动成功后短暂显示状态，然后关闭窗口
-                    await System.Threading.Tasks.Task.Delay(1500);
-                    Close();
-                }
+                var answer = CyberMessageBox.Show(this,
+                    "游戏程序刚打开就自己退出了。这款游戏装在 Steam 里，通常需要由 Steam 来启动。\n\n要改为通过 Steam 启动并再试一次吗？",
+                    "游戏没有启动起来", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                    yesText: "通过 Steam 启动", noText: "暂不");
+                if (answer != MessageBoxResult.Yes) return;
+
+                await _vm.ApplyAdviceAsync(LaunchAdvice.SwitchToSteam);
+                ProgressText.Text = UiText.Get("正在启动...");
+                session = await _vm.LaunchGameAsync(forceCopyDeployment: forceCopy, skipPreferredLauncher: skipPreferredLauncher);
+            }
+
+            if (session == null) return;
+
+            RebuildCheckList();
+            RefreshAfterLaunch();
+
+            if (session.Success)
+            {
+                // 启动成功后短暂显示状态，然后关闭窗口
+                await System.Threading.Tasks.Task.Delay(1500);
+                Close();
             }
         }
 
@@ -335,6 +378,20 @@ namespace UEModManager.Views
                 MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
         }
 
+        /// <summary>启动结束后刷新底部状态与启动方式；标题和说明已由 VM 的属性变更写好，不要用 UpdateUI 重写。</summary>
+        private void RefreshAfterLaunch()
+        {
+            LastEventText.Text = UiText.Interpolate($"上次事件: {_vm.LastEventInfo}");
+            UpdateLaunchMethod();
+        }
+
+        private void SwitchLaunchMethod_Click(object sender, MouseButtonEventArgs e)
+        {
+            e.Handled = true;
+            SafeEvent.Run(this, async () => await _vm.ToggleLaunchMethodAsync(),
+                null, UiText.Get("切换启动方式"));
+        }
+
         private void ShowHistory_Click(object sender, MouseButtonEventArgs e)
         {
             e.Handled = true;
@@ -354,7 +411,9 @@ namespace UEModManager.Views
             lines.AppendLine(UiText.Get("最近启动记录：\n"));
             foreach (var s in launcher.SessionHistory.Take(10))
             {
-                var status = s.Success ? UiText.Get("成功") : UiText.Get("失败");
+                var status = s.Success ? UiText.Get("成功")
+                    : s.Outcome == UEModManager.Models.LaunchOutcome.NotConfirmed ? UiText.Get("未确认")
+                    : UiText.Get("失败");
                 lines.AppendLine($"  [{s.LaunchedAt:MM/dd HH:mm}] {s.GameName}/{s.ProfileName} — {status}");
                 if (!s.Success && !string.IsNullOrEmpty(s.FailureReason))
                     lines.AppendLine(UiText.Interpolate($"    原因: {s.FailureReason}"));

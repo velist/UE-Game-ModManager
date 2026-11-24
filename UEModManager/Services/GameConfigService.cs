@@ -11,6 +11,7 @@ using UEModManager.Models;
 using UEModManager.Services.Detection;
 using UEModManager.Services.Games;
 using UEModManager.Services.Gta5;
+using UEModManager.Services.InstallLayout;
 using UEModManager.Services.Persistence;
 using UEModManager.Services.Security;
 using AppConfig = UEModManager.Models.AppConfig;
@@ -54,6 +55,52 @@ namespace UEModManager.Services
                 string.IsNullOrEmpty(gameName) ? null : EngineProfile.Get(GetEngineType(gameName)).FixedModDirectory);
         public string CurrentBackupPath => Config.BackupPath ?? string.Empty;
         public string CurrentExecutableName => Config.ExecutableName ?? string.Empty;
+
+        /// <summary>
+        /// 插件 / 配置包的落盘基准：游戏本体所在目录。
+        ///
+        /// 多数游戏就是 <see cref="CurrentGamePath"/>（启动 exe 即本体）。影之刃零的游戏路径记的是
+        /// 启动壳目录 <c>PBZ\steam</c>，而 UE4SS 只有装在本体旁边（<c>PBZ\platform\steam</c>）才会被加载；
+        /// 以前一律以游戏路径为基准，插件全装进了游戏不会读的目录，界面还显示成功。
+        /// 部署、冲突检测、导入预览都必须用这个属性，不要再直接拿游戏路径拼插件位置。
+        /// </summary>
+        public string CurrentPluginRootPath => ResolvePluginRoot(CurrentGameName, CurrentGamePath).PluginRoot;
+
+        /// <summary>按游戏的目录约定解析插件根（见 <see cref="GetInstallLayout"/>）。</summary>
+        public static PluginRootResolution ResolvePluginRoot(string? gameName, string? gamePath)
+            => PluginRootResolver.Resolve(gamePath, GetInstallLayout(gameName), Directory.Exists);
+
+        /// <summary>
+        /// 「启动 exe 不在本体旁边」的游戏的目录约定；没有这类约定的游戏返回 null。
+        /// 新接入的游戏如果启动壳与本体分开，在这里加一行数据即可，不要去改部署逻辑。
+        /// </summary>
+        public static GameInstallLayout? GetInstallLayout(string? gameName)
+            // 影之刃零（Steam 实装核对，见 docs/releases/影之刃零-首发接入清单.md）：
+            // 启动壳 steam\PBZ.exe，本体 platform\steam\PBZ.exe。
+            => IsPhantomBladeZero(gameName) ? new GameInstallLayout("steam", @"platform\steam") : null;
+
+        /// <summary>
+        /// 当前游戏的安装归位规则：引擎的加载器约定 + 游戏自己的本体目录锚点。
+        /// </summary>
+        public InstallLayoutRules CurrentInstallLayoutRules => GetInstallLayoutRules(CurrentGameName);
+
+        /// <summary>指定游戏的安装归位规则。</summary>
+        public InstallLayoutRules GetInstallLayoutRules(string? gameName)
+        {
+            var rules = EngineProfile.Get(GetEngineType(gameName ?? string.Empty)).InstallLayout;
+            var layout = GetInstallLayout(gameName);
+            return layout == null
+                ? rules
+                : rules with
+                {
+                    BinaryAnchors =
+                    [
+                        .. rules.BinaryAnchors,
+                        layout.BinaryDirectory.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                            StringSplitOptions.RemoveEmptyEntries)
+                    ]
+                };
+        }
 
         /// <summary>
         /// 获取游戏图标：用户自选图片优先，未设置或文件丢失时使用随程序分发的默认图标。
@@ -466,6 +513,7 @@ namespace UEModManager.Services
             var oldPluginPaths = Config.PluginPaths == null
                 ? null
                 : new Dictionary<string, string>(Config.PluginPaths);
+            var oldDirectLaunch = new List<string>(Config.DirectLaunchGames ?? new List<string>());
 
             try
             {
@@ -474,6 +522,7 @@ namespace UEModManager.Services
                 RemoveGameMetadata(Config.GameIcons, existing);
                 RemoveGameMetadata(Config.GameEngines, existing);
                 RemoveGameMetadata(Config.PluginPaths, existing);
+                Config.DirectLaunchGames?.RemoveAll(game => SameGame(game, existing));
                 await SaveConfigAsync();
                 ConfigChanged?.Invoke();
                 _logger.LogInformation("已移除自定义游戏: {Name}", existing);
@@ -485,9 +534,45 @@ namespace UEModManager.Services
                 Config.GameIcons = oldIcons ?? new Dictionary<string, string>();
                 Config.GameEngines = oldEngines ?? new Dictionary<string, string>();
                 Config.PluginPaths = oldPluginPaths ?? new Dictionary<string, string>();
+                Config.DirectLaunchGames = oldDirectLaunch;
                 throw;
             }
         }
+
+        /// <summary>
+        /// 玩家是否为这款游戏选了「直接运行游戏程序」（不经过 Steam）。
+        /// </summary>
+        public bool IsDirectLaunchPreferred(string gameName)
+            => !string.IsNullOrWhiteSpace(gameName)
+               && Config.DirectLaunchGames != null
+               && Config.DirectLaunchGames.Any(game => SameGame(game, gameName));
+
+        /// <summary>
+        /// 记住这款游戏的启动方式选择并落盘。写盘失败时内存里的选择回滚并上抛。
+        /// </summary>
+        public async Task SetDirectLaunchPreferredAsync(string gameName, bool preferDirect)
+        {
+            if (string.IsNullOrWhiteSpace(gameName)) return;
+            if (IsDirectLaunchPreferred(gameName) == preferDirect) return;
+
+            var old = new List<string>(Config.DirectLaunchGames ?? new List<string>());
+            Config.DirectLaunchGames ??= new List<string>();
+            Config.DirectLaunchGames.RemoveAll(game => SameGame(game, gameName));
+            if (preferDirect) Config.DirectLaunchGames.Add(gameName.Trim());
+
+            try
+            {
+                await SaveConfigAsync();
+            }
+            catch
+            {
+                Config.DirectLaunchGames = old;
+                throw;
+            }
+        }
+
+        private static bool SameGame(string? left, string? right)
+            => string.Equals(left?.Trim(), right?.Trim(), StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
         /// 自动检测游戏可执行文件，返回文件名（不含目录）。
