@@ -72,12 +72,16 @@ namespace UEModManager.Services
 
         /// <summary>
         /// 「启动 exe 不在本体旁边」的游戏的目录约定；没有这类约定的游戏返回 null。
-        /// 新接入的游戏如果启动壳与本体分开，在这里加一行数据即可，不要去改部署逻辑。
+        ///
+        /// 数据挂在 <see cref="GameRegistry"/> 的游戏记录上（<see cref="GameEntry.InstallLayout"/>）：
+        /// 新接入的游戏如果启动壳与本体分开，在它的记录里填一项即可，不要在这里另开一张按游戏名的表，
+        /// 也不要去改部署逻辑。玩家自建的「影之刃零 / Phantom Blade Zero」写法各异，
+        /// 与 exe 匹配规则（<see cref="IsPhantomBladeZero"/>）认的是同一批名字，用的也是同一条记录。
         /// </summary>
         public static GameInstallLayout? GetInstallLayout(string? gameName)
-            // 影之刃零（Steam 实装核对，见 docs/releases/影之刃零-首发接入清单.md）：
-            // 启动壳 steam\PBZ.exe，本体 platform\steam\PBZ.exe。
-            => IsPhantomBladeZero(gameName) ? new GameInstallLayout("steam", @"platform\steam") : null;
+            => (GameRegistry.Find(gameName?.Trim())
+                ?? (IsPhantomBladeZero(gameName) ? GameRegistry.Find(GameRegistry.PhantomBladeZeroGameName) : null))
+                ?.InstallLayout;
 
         /// <summary>
         /// 当前游戏的安装归位规则：引擎的加载器约定 + 游戏自己的本体目录锚点。

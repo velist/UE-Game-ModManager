@@ -127,4 +127,44 @@ public class GameRegistryGuardTests
             Assert.True(File.Exists(Path.Combine(icons, entry.IconFile!)),
                 $"{entry.Name} 登记的图标 {entry.IconFile} 不在 Assets/GameIcons 里"));
     }
+
+    [Fact]
+    public void 启动壳与本体分开的目录约定出自名单_不另开按游戏名的表()
+    {
+        // 名单里登记了的，GameConfigService 给出的就是那一条记录上的
+        Assert.All(GameRegistry.All, entry =>
+            Assert.Same(entry.InstallLayout, GameConfigService.GetInstallLayout(entry.Name)));
+
+        // 目前只有影之刃零：启动壳 steam\PBZ.exe，本体 platform\steam\PBZ.exe
+        var pbz = GameRegistry.Find(GameRegistry.PhantomBladeZeroGameName)!.InstallLayout;
+        Assert.NotNull(pbz);
+        Assert.Equal("steam", pbz!.LauncherDirectory);
+        Assert.Equal(Path.Combine("platform", "steam"), pbz.BinaryDirectory);
+        Assert.Equal([GameRegistry.PhantomBladeZeroGameName],
+            GameRegistry.All.Where(entry => entry.InstallLayout != null).Select(entry => entry.Name));
+
+        // 玩家自建的写法（与 exe 匹配规则认的是同一批名字）用的也是这条记录
+        Assert.Same(pbz, GameConfigService.GetInstallLayout("影之刃零（国际版）"));
+        Assert.Same(pbz, GameConfigService.GetInstallLayout("Phantom Blade Zero"));
+        Assert.Same(pbz, GameConfigService.GetInstallLayout(" 影之刃零 "));
+        Assert.Null(GameConfigService.GetInstallLayout("黑神话·悟空"));
+        Assert.Null(GameConfigService.GetInstallLayout("我自己加的游戏"));
+        Assert.Null(GameConfigService.GetInstallLayout(null));
+
+        // 插件根按它算：游戏路径记的是启动壳目录时，落到本体目录
+        var root = Path.Combine(Path.GetTempPath(), "UEModManager.Tests", Guid.NewGuid().ToString("N"), "PBZ");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "steam"));
+            Directory.CreateDirectory(Path.Combine(root, "platform", "steam"));
+            var resolution = GameConfigService.ResolvePluginRoot(
+                GameRegistry.PhantomBladeZeroGameName, Path.Combine(root, "steam"));
+            Assert.True(resolution.Redirected);
+            Assert.Equal(Path.Combine(root, "platform", "steam"), resolution.PluginRoot, ignoreCase: true);
+        }
+        finally
+        {
+            try { Directory.Delete(Path.GetDirectoryName(root)!, recursive: true); } catch { }
+        }
+    }
 }

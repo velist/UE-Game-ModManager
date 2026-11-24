@@ -4,6 +4,7 @@ using System.Linq;
 using UEModManager.Models;
 using UEModManager.Services.Detection;
 using UEModManager.Services.Gta5;
+using UEModManager.Services.InstallLayout;
 using UEModManager.Services.Steam;
 
 namespace UEModManager.Services.Games
@@ -39,6 +40,13 @@ namespace UEModManager.Services.Games
 
         /// <summary>Steam 上与 <see cref="EnglishName"/> 写法不同的标题（带副标题的全称等）。</summary>
         public IReadOnlyList<string> SteamTitles { get; init; } = Array.Empty<string>();
+
+        /// <summary>
+        /// 「启动 exe 不在本体旁边」的游戏的目录约定（启动壳目录 / 本体目录，相对安装根）；
+        /// 启动 exe 就是本体的游戏为 null。插件、脚本加载器要装在本体旁边才会被加载，
+        /// 插件根由 <see cref="PluginRootResolver"/> 按它算出来。
+        /// </summary>
+        public GameInstallLayout? InstallLayout { get; init; }
     }
 
     /// <summary>
@@ -50,6 +58,7 @@ namespace UEModManager.Services.Games
     {
         public const string SkyrimGameName = "上古卷轴5 特别版";
         public const string Cyberpunk2077GameName = "赛博朋克2077";
+        public const string PhantomBladeZeroGameName = "影之刃零";
 
         /// <summary>全部内置游戏，顺序即界面上的展示顺序（社区热度 + 官网展示顺序）。</summary>
         public static IReadOnlyList<GameEntry> All { get; } = new[]
@@ -65,8 +74,11 @@ namespace UEModManager.Services.Games
                 IconFile = "clair-obscur-expedition-33.png", SteamAppIds = new uint[] { 1903340 } },
             new GameEntry { Name = "明末·渊虚之羽", EnglishName = "WUCHANG: Fallen Feathers", Engine = EngineType.UnrealEngine,
                 IconFile = "wuchang-fallen-feathers.png", SteamAppIds = new uint[] { 2277560 } },
-            new GameEntry { Name = "影之刃零", EnglishName = "Phantom Blade Zero", Engine = EngineType.UnrealEngine,
-                IconFile = "phantom-blade-zero.png", SteamAppIds = new uint[] { 4115450 } },
+            // 影之刃零（Steam 实装核对，见 docs/releases/影之刃零-首发接入清单.md）：
+            // 启动壳 steam\PBZ.exe，本体 platform\steam\PBZ.exe —— UE4SS 只有装在本体旁边才会被加载
+            new GameEntry { Name = PhantomBladeZeroGameName, EnglishName = "Phantom Blade Zero", Engine = EngineType.UnrealEngine,
+                IconFile = "phantom-blade-zero.png", SteamAppIds = new uint[] { 4115450 },
+                InstallLayout = new GameInstallLayout("steam", @"platform\steam") },
             new GameEntry { Name = "暗黑破坏神4", EnglishName = "Diablo IV", Engine = EngineType.Diablo4Engine,
                 IconFile = "diablo-iv.png", SteamAppIds = new uint[] { 2344520 } },
             new GameEntry { Name = "生化危机9", EnglishName = "Resident Evil Requiem", Engine = EngineType.REEngine,
