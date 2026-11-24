@@ -78,6 +78,16 @@ namespace UEModManager.Models
         /// <summary>默认 MOD 目录模式（相对于游戏根目录）。</summary>
         public string[] DefaultModPathPatterns { get; init; } = [];
 
+        /// <summary>
+        /// MOD 目录是固定的（相对游戏根），不由玩家选。
+        ///
+        /// RE 引擎的 pak 只有放在 REFramework 的 <c>pak_mods/</c> 里才会被加载，别的目录一律无效 ——
+        /// 让玩家填等于给了一个只有一种正确答案的输入框。现场的玩家先后把它填成下载文件夹、游戏根、
+        /// <c>mods</c>，每换一次，之前部署的文件就留在旧目录里没人管（部署清单按 MOD 目录分开记）。
+        /// 非 null 时 <c>GameConfigService.CurrentModPath</c> 恒为"游戏根 + 本目录"，配置里填的值不采用。
+        /// </summary>
+        public string? FixedModDirectory { get; init; }
+
         /// <summary>冲突检测策略。</summary>
         public ConflictStrategy ConflictStrategy { get; init; } = ConflictStrategy.FilePath;
 
@@ -245,6 +255,7 @@ namespace UEModManager.Models
                 // REFramework 启动时递归扫描该目录下的 .pak，依次挂到官方最后一个补丁号之后，
                 // 不用改名、不用排号，游戏更新新增官方补丁也不会被 MOD 顶掉。
                 DefaultModPathPatterns = new[] { UEModManager.Services.Import.ReEngineModLayout.PakModsDirectory },
+                FixedModDirectory = UEModManager.Services.Import.ReEngineModLayout.PakModsDirectory,
                 ConflictStrategy = ConflictStrategy.FilePath,
                 GroupPriorityExtensions = new[] { ".pak" },
                 HasOwnInstallLayout = true

@@ -1075,5 +1075,19 @@
   "说明文件，不会装进游戏目录": "Readme file, not installed into the game folder",
   "MOD 信息或预览图，不会装进游戏目录": "MOD info or preview image, not installed into the game folder",
   "游戏目录里没有 OpenIV.asi，mods 文件夹里的修改不会被游戏读取": "The game folder has no OpenIV.asi, so the game will not read changes in the mods folder",
-  "游戏目录里没有 OpenRPF.asi，mods 文件夹里的修改不会被游戏读取": "The game folder has no OpenRPF.asi, so the game will not read changes in the mods folder"
+  "游戏目录里没有 OpenRPF.asi，mods 文件夹里的修改不会被游戏读取": "The game folder has no OpenRPF.asi, so the game will not read changes in the mods folder",
+  "modinfo.ini 只是 MOD 的说明文件，单独导入没有作用。请导入这个 MOD 的整个压缩包或文件夹": "modinfo.ini is only a MOD description file; importing it alone does nothing. Import the whole archive or folder of this MOD instead",
+  "游戏目录不存在，无法修复。请先在游戏路径设置里重新选择游戏目录。": "The game folder does not exist, so nothing can be repaired. Pick the game folder again in the game path settings first.",
+  "有 {0} 个文件删不掉，游戏可能正在运行。请关闭游戏后再点一次「一键修复」。": "{0} file(s) could not be deleted; the game may be running. Close the game and click \"Repair\" again.",
+  "放错的文件已经清掉，但重新安装没有完成：{0}。请把 MOD 关掉再打开一次。": "The misplaced files were removed, but reinstalling did not finish: {0}. Turn the MODs off and on again.",
+  "有 MOD 装在了游戏读不到的位置": "Some MODs are installed where the game cannot read them",
+  "旧版本把一些 MOD 的文件放错了目录，所以显示已启用却不生效。点「一键修复」：自动撤掉放错的文件，再按正确位置重新装好，已启用的 MOD 保持启用。": "An earlier version put some MOD files in the wrong folders, so they show as enabled but have no effect. Click \"Repair\" to remove the misplaced files and reinstall them in the right place. Enabled MODs stay enabled.",
+  "一键修复": "Repair",
+  "正在修复 MOD 的安装位置，请稍候...": "Repairing MOD install locations, please wait...",
+  "修复没有完成": "Repair did not finish",
+  "已修复：{0} 个 MOD 换到了正确位置，清掉 {1} 个放错的文件。": "Repaired: {0} MOD(s) moved to the right place, {1} misplaced file(s) removed.",
+  "另外从列表里移除了 {0} 个只有说明文件（modinfo.ini）的条目，它们装不出任何东西。": "Also removed {0} list entry(ies) that only contained a description file (modinfo.ini); they install nothing.",
+  "有 {0} 个文件的内容被改过，没有删除，原样留在游戏目录里。": "{0} file(s) had been modified and were not deleted; they were left in the game folder as they are.",
+  "修复完成": "Repair finished",
+  "这款游戏的 MOD 文件夹是固定的，不需要选择": "The MOD folder of this game is fixed; there is nothing to choose"
 }

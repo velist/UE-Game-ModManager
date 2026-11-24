@@ -64,6 +64,7 @@ namespace UEModManager.Views
                 _gamePath = value;
                 OnPropertyChanged(nameof(GamePath));
                 ValidatePaths();
+                ApplyFixedModDirectory();
                 if (!_backupPathIsCustom)
                 {
                     BackupPath = ResolveBackupPath(GameName, value);
@@ -236,6 +237,36 @@ namespace UEModManager.Views
             }
         }
 
+        /// <summary>
+        /// 引擎规定了固定 MOD 目录（RE 的 pak_mods）时，MOD 路径跟着游戏目录走，不让玩家选。
+        ///
+        /// 以前手动点「浏览」选游戏目录后 MOD 路径是空的，玩家只能自己再选一个 ——
+        /// 现场选的是放 MOD 压缩包的下载文件夹，后来又改成游戏根、mods，pak 一次都没落进 REFramework 读的目录。
+        /// 其它非 UE 引擎没有唯一答案，只在 MOD 路径还空着时给一个引擎默认目录作起点。
+        /// </summary>
+        private void ApplyFixedModDirectory()
+        {
+            if (string.IsNullOrWhiteSpace(_gamePath) || ModPathTextBox == null) return;
+
+            var engineType = GetConfiguredEngineType();
+            var fixedDirectory = EngineProfile.Get(engineType).FixedModDirectory;
+            if (fixedDirectory != null)
+            {
+                ModPath = Services.Paths.FixedModDirectoryRule.Resolve(_gamePath, _modPath, fixedDirectory);
+                ModPathTextBox.Text = Services.Paths.VolumePaths.UppercaseDriveLetter(ModPath);
+                ModPathTextBox.IsReadOnly = true;
+                ModPathBrowseButton.IsEnabled = false;
+                ModPathBrowseButton.ToolTip = UiText.Get("这款游戏的 MOD 文件夹是固定的，不需要选择");
+                return;
+            }
+
+            if (engineType != EngineType.UnrealEngine && string.IsNullOrWhiteSpace(_modPath))
+            {
+                ModPath = ResolveCommonModPath(_gamePath, engineType);
+                ModPathTextBox.Text = Services.Paths.VolumePaths.UppercaseDriveLetter(ModPath);
+            }
+        }
+
         private EngineType GetConfiguredEngineType()
         {
             try
@@ -391,6 +422,8 @@ namespace UEModManager.Views
                 ModPath = result.ModPath;
                 ModPathTextBox.Text = Services.Paths.VolumePaths.UppercaseDriveLetter(result.ModPath);
             }
+            // 固定 MOD 目录的引擎：不管搜索给了什么，以游戏目录算出来的为准
+            ApplyFixedModDirectory();
 
             if (!string.IsNullOrEmpty(result.BackupPath))
             {
