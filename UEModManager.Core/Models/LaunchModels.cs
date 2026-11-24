@@ -140,8 +140,12 @@ namespace UEModManager.Models
         public bool SkipPreferredLauncher { get; set; }
 
         /// <summary>
-        /// 启动入口与参数由游戏规则指定，必须原样直接运行 <see cref="ExecutablePath"/>，不能交给 Steam：
-        /// GTA5 一律从 <c>PlayGTAV.exe</c> 带 <c>-nobattleye</c> 启动。
+        /// 这款游戏的启动由管理器负责，必须原样直接运行，不能交给 Steam：
+        /// <list type="bullet">
+        /// <item>启动入口与参数由游戏规则指定 —— GTA5 一律从 <c>PlayGTAV.exe</c> 带 <c>-nobattleye</c> 启动。</item>
+        /// <item>引擎声明了虚拟加载（上古卷轴5、赛博朋克2077）—— 包括虚拟加载失败后"这次改用复制方式启动"的那一次：
+        /// 界面上写的是直接运行，不能因为换了部署方式就悄悄改走 Steam。</item>
+        /// </list>
         /// （加载器的情形不用置位：实际启动的程序与 <see cref="ExecutablePath"/> 不同时自动按直接运行处理，
         /// 见 <c>LaunchTargetPolicy</c>。）
         /// </summary>

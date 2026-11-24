@@ -144,8 +144,10 @@ namespace UEModManager.Services
                 ExecutablePath = executable,
                 WorkingDirectory = gameRoot,
                 LaunchArguments = arguments,
-                // GTA5 的启动入口与 -nobattleye 是规则定死的：必须原样运行，不能交给 Steam
-                RequiresExactProgram = Gta5Game.IsGta5(_gameConfig.CurrentGameName),
+                // 由管理器负责启动、不能交给 Steam 的游戏：GTA5（启动入口与 -nobattleye 是规则定死的），
+                // 以及声明了虚拟加载的引擎（老滚 / 2077；改用复制方式启动的那一次也一样）
+                RequiresExactProgram = Gta5Game.IsGta5(_gameConfig.CurrentGameName)
+                    || _gameConfig.CurrentEngineProfile.DeploymentMode == DeploymentMode.Vfs,
                 DeploymentMode = _gameConfig.CurrentEngineProfile.DeploymentMode
             };
         }
@@ -154,8 +156,9 @@ namespace UEModManager.Services
         /// 当前游戏这一次会怎么启动（经 Steam 还是直接运行 exe）。只读清单、不启动任何东西，界面用它显示启动方式。
         /// </summary>
         /// <remarks>
-        /// 以下情形一律直接运行、界面不给「改为通过 Steam 启动」：虚拟加载（由 AiVfsLauncher 拉起游戏）、
-        /// 要启动的是加载器而不是游戏主程序（装了 SKSE 的上古卷轴5）、启动入口由游戏规则指定（GTA5）。
+        /// 以下情形一律直接运行、界面不给「改为通过 Steam 启动」：声明了虚拟加载的游戏（老滚 / 2077，
+        /// 由 AiVfsLauncher 拉起；改用复制方式启动时同样直接运行）、要启动的是加载器而不是游戏主程序
+        /// （装了 SKSE 的上古卷轴5）、启动入口由游戏规则指定（GTA5）。
         /// 这里还没有最终视图，加载器只看游戏目录里现在有没有；真正启动时
         /// <see cref="ResolveLaunchTarget"/> 还会把"这次才部署进去"的也算上。
         /// </remarks>

@@ -154,54 +154,66 @@ public sealed class LoaderLaunchTests : IDisposable
     }
 
     [Fact]
-    public async Task 老滚没装SKSE或玩家选了先不用SKSE_启动的是游戏主程序_可以交给Steam()
+    public async Task 老滚选了先不用SKSE并改用复制方式_直接运行游戏主程序_仍不交给Steam()
     {
         const string installDir = "Skyrim Special Edition";
         var gameRoot = CreateSteamGame(installDir, "SkyrimSE.exe", "skse64_loader.exe");
         var gameExe = Path.Combine(gameRoot, "SkyrimSE.exe");
-        var platform = new FakePlatform(installDir)
-        {
-            Processes = _ => [new RunningProcessInfo(9000, "SkyrimSE", gameExe)]
-        };
+        var platform = new FakePlatform(installDir);
         var launcher = Orchestrator(platform, GameRegistry.SkyrimGameName, gameRoot);
-        var context = CopyContext(GameRegistry.SkyrimGameName, gameRoot, gameExe);
-        context.SkipPreferredLauncher = true;
 
-        Assert.Equal(GameLaunchMethod.Steam, launcher.ResolveLaunchPlan(context).Method);
+        // 真实的上下文：老滚声明了虚拟加载，启动一律由管理器负责
+        var context = launcher.BuildContext();
+        Assert.True(context.RequiresExactProgram);
+        context.ForceCopyDeployment = true;     // 虚拟加载被拦后，玩家选了"这次用复制方式启动"
+        context.SkipPreferredLauncher = true;   // SKSE 版本不匹配，玩家选了"先不用 SKSE 玩"
+        context.SkipDeployCheck = true;
+        context.SkipConflictCheck = true;
+
+        Assert.Equal(GameLaunchMethod.DirectExecutable, launcher.ResolveLaunchPlan(context).Method);
         var session = await launcher.LaunchAsync(context);
 
         Assert.True(session.Success, session.FailureReason);
-        Assert.Equal(["steam://rungameid/489830"], platform.OpenedUris);
-        Assert.Empty(platform.Started);
+        Assert.Empty(platform.OpenedUris);
+        Assert.Equal(gameExe, Assert.Single(platform.Started).Path, ignoreCase: true);
+        Assert.False(session.CanUseSteam);
     }
 
     // ─── 赛博朋克2077：没有加载器，但工作目录是 bin\x64 ───
 
     [Fact]
-    public async Task 赛博朋克复制方式直接运行时_工作目录是主程序所在的bin_x64()
+    public async Task 赛博朋克改用复制方式启动_直接运行主程序_工作目录是bin_x64_不交给Steam()
     {
         const string installDir = "Cyberpunk 2077";
-        var gameRoot = CreateSteamGame(installDir, @"bin\x64\Cyberpunk2077.exe");
+        var gameRoot = CreateSteamGame(installDir, Path.Combine("bin", "x64", "Cyberpunk2077.exe"));
         var gameExe = Path.Combine(gameRoot, "bin", "x64", "Cyberpunk2077.exe");
         var platform = new FakePlatform(installDir);
-        Directory.CreateDirectory(_root);
-        var game = new GameConfigService(NullLogger<GameConfigService>.Instance, Path.Combine(_root, "config.json"));
-        // 玩家为这款游戏选了「直接运行游戏程序」
-        await game.SetDirectLaunchPreferredAsync(GameRegistry.Cyberpunk2077GameName, true);
-        var launcher = OrchestratorFor(platform, game, GameRegistry.Cyberpunk2077GameName, gameRoot);
+        var launcher = Orchestrator(platform, GameRegistry.Cyberpunk2077GameName, gameRoot);
 
-        var session = await launcher.LaunchAsync(CopyContext(GameRegistry.Cyberpunk2077GameName, gameRoot, gameExe));
+        var context = launcher.BuildContext();
+        Assert.Equal(gameExe, context.ExecutablePath, ignoreCase: true);
+        context.ForceCopyDeployment = true;
+        context.SkipDeployCheck = true;
+        context.SkipConflictCheck = true;
+        Assert.False(context.UsesVirtualDeployment);
+
+        // 启动中心显示的是直接运行（按虚拟加载算的），改用复制方式的这一次实际也必须是直接运行
+        Assert.Equal(GameLaunchMethod.DirectExecutable, launcher.ResolveLaunchPlan().Method);
+        Assert.Equal(GameLaunchMethod.DirectExecutable, launcher.ResolveLaunchPlan(context).Method);
+
+        var session = await launcher.LaunchAsync(context);
 
         Assert.True(session.Success, session.FailureReason);
+        Assert.Empty(platform.OpenedUris);
         var started = Assert.Single(platform.Started);
         Assert.Equal(gameExe, started.Path, ignoreCase: true);
         Assert.Equal(Path.GetDirectoryName(gameExe), started.WorkingDirectory, ignoreCase: true);
-        // 启动的是主程序：Steam 仍是可选项
-        Assert.True(session.CanUseSteam);
+        Assert.False(session.CanUseSteam);
     }
 
     private LaunchOrchestrator OrchestratorFor(FakePlatform platform, GameConfigService game, string gameName, string gameRoot)
     {
+        Directory.CreateDirectory(_root);
         game.Config.GameName = gameName;
         game.Config.GamePath = gameRoot;
         var profiles = new ProfileService(NullLogger<ProfileService>.Instance, Path.Combine(_root, "Data"));
@@ -287,6 +299,10 @@ public sealed class LoaderLaunchTests : IDisposable
         Assert.True(session.Success, session.FailureReason);
         Assert.Single(platform.OpenedUris);
         Assert.Empty(platform.Started);
+        Assert.True(session.CanUseSteam);
+
+        // 真实上下文同样不被"必须原样运行"波及
+        Assert.False(launcher.BuildContext().RequiresExactProgram);
     }
 
     public void Dispose()
