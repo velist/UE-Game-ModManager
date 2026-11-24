@@ -367,6 +367,92 @@ public sealed class ResidentEvilRequiemPlacementEndToEndTests : IDisposable
         Assert.True(File.Exists(Path.Combine(gameRoot, "pak_mods", "cheongsam", "cheongsam.pak")));
     }
 
+    // ─── 与通用「装错位置」修复的分工 ───
+
+    /// <summary>
+    /// 两套修复不能在同一款游戏上同时出现：RE 游戏只走提示条的专用修复，
+    /// 通用的落位检测（启动弹窗 + 体检 InstallPlacement 项）对它恒报"无"。
+    ///
+    /// 这里特意造一个通用检测**本来会报**的现场（同一个包托管着一个文件、该装的位置却没装），
+    /// 先确认它确实构成通用意义上的"装错位置"，再确认体检把它交给了专用修复。
+    /// </summary>
+    [Fact]
+    public async Task RE游戏的装错位置只归专用修复_通用检测与启动弹窗让路()
+    {
+        var gameRoot = CreateGameRoot();
+        var f = await Fixture.OpenAsync(_root, gameRoot, Path.Combine(gameRoot, "pak_mods"));
+        var legacy = new LegacyBuilder(f, _root);
+        // 旧版本把 reframework 这一层剥掉了的脚本包
+        var script = await legacy.AddAsync("reframework", PackageKind.Plugin, true, null,
+            [(P("autorun", "Infinity.lua"), "-- infinity", ArtifactType.ModFile)]);
+        // 当前 MOD 路径名下的清单里，它的文件在另一个位置
+        await legacy.WriteStateAsync(gameRoot, f.Game.CurrentModPath,
+            [legacy.Deployed(Path.Combine(gameRoot, "old-place", "Infinity.lua"), "-- infinity", script)]);
+
+        // 前提：按通用规则这就是"装错位置"（不让路的话启动时会弹通用的修复框）
+        var state = await f.State.ReadAsync(GameName, f.Game.CurrentGamePath, f.Game.CurrentModPath);
+        var rawDrift = UEModManager.Services.InstallLayout.DeploymentDriftDetector.Detect(
+            state.Files.Select(file => new UEModManager.Services.InstallLayout.OwnedTarget(file.TargetPath, file.PackageKey)),
+            f.Views.DescribePlacement().ExpectedTargets);
+        Assert.True(rawDrift.HasDrift);
+
+        var repair = f.RepairService();
+        var health = new HealthCheckService(NullLogger<HealthCheckService>.Instance,
+            f.Game, f.Profiles, f.Repository, f.Views, f.State, repair);
+
+        // 通用检测让路：启动弹窗（OfferInstallPlacementRepairAsync 看的就是这个结果）不会出现
+        var generic = await health.CheckInstallPlacementAsync();
+        Assert.False(generic.Drift.HasDrift);
+        Assert.Empty(generic.Issues);
+
+        // 体检里只有专用修复那一项，指向提示条的「一键修复」
+        var checks = (await health.CheckAsync()).Checks;
+        Assert.DoesNotContain(checks, c => c.Name == HealthCheckService.InstallPlacementCheckName);
+        var item = Assert.Single(checks, c => c.Name == HealthCheckService.ReEnginePlacementCheckName);
+        Assert.Equal(UEModManager.Health.HealthStatus.Warning, item.Status);
+        Assert.True((await repair.InspectAsync()).NeedsRepair);
+
+        // 专用修复修完，两边都安静
+        var result = await repair.RepairAsync();
+        Assert.True(result.Success, result.Error);
+        Assert.Equal("-- infinity",
+            await File.ReadAllTextAsync(Path.Combine(gameRoot, "reframework", "autorun", "Infinity.lua")));
+        Assert.False(File.Exists(Path.Combine(gameRoot, "old-place", "Infinity.lua")));
+        Assert.False((await repair.InspectAsync()).NeedsRepair);
+        Assert.DoesNotContain((await health.CheckAsync()).Checks,
+            c => c.Name is HealthCheckService.InstallPlacementCheckName or HealthCheckService.ReEnginePlacementCheckName);
+    }
+
+    /// <summary>反过来：不是 RE 引擎的游戏，专用修复不出声（提示条不显示），装错位置归通用检测。</summary>
+    [Fact]
+    public async Task 非RE游戏_专用修复不出声_由通用检测负责()
+    {
+        Assert.All(Enum.GetValues<EngineType>(), engine =>
+            Assert.Equal(engine == EngineType.REEngine, HealthCheckService.UsesEnginePlacementRepair(engine)));
+
+        var gameRoot = CreateGameRoot();
+        var f = await Fixture.OpenAsync(_root, gameRoot, Path.Combine(gameRoot, "pak_mods"));
+        var legacy = new LegacyBuilder(f, _root);
+        await legacy.AddAsync("reframework", PackageKind.Plugin, true, null,
+            [(P("autorun", "Infinity.lua"), "-- infinity", ArtifactType.ModFile)]);
+        var repair = f.RepairService();
+        Assert.True((await repair.InspectAsync()).NeedsRepair);
+
+        // 同样的包换到一款 UE 游戏名下：专用修复既不提示、也不动任何东西
+        f.Game.Config.GameName = "黑神话·悟空";
+        Assert.Equal(PlacementRepairStatus.None, await repair.InspectAsync());
+        var untouched = await repair.RepairAsync();
+        Assert.True(untouched.Success);
+        Assert.Equal(0, untouched.RepairedPackages + untouched.RemovedPackages + untouched.RemovedFiles);
+
+        // 体检里出现的是通用那一项
+        var health = new HealthCheckService(NullLogger<HealthCheckService>.Instance,
+            f.Game, f.Profiles, f.Repository, f.Views, f.State, repair);
+        var checks = (await health.CheckAsync()).Checks;
+        Assert.Contains(checks, c => c.Name == HealthCheckService.InstallPlacementCheckName);
+        Assert.DoesNotContain(checks, c => c.Name == HealthCheckService.ReEnginePlacementCheckName);
+    }
+
     [Fact]
     public async Task 老配置里填错的MOD路径_加载时改成pak_mods()
     {

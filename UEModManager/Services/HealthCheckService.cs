@@ -55,6 +55,22 @@ namespace UEModManager.Services
         /// <summary>体检项名称：已装文件是否都在游戏会读取的位置。</summary>
         public const string InstallPlacementCheckName = "InstallPlacement";
 
+        /// <summary>体检项名称：RE 引擎游戏的 MOD 是否装在了游戏会读取的位置（专用修复的入口）。</summary>
+        public const string ReEnginePlacementCheckName = "ReEngineModPlacement";
+
+        /// <summary>
+        /// 这款引擎的「MOD 装错位置」由引擎专用的修复负责，通用的检测与启动弹窗让路。
+        ///
+        /// 两套修复各管各的，同一款游戏只会出现一套：
+        /// <list type="bullet">
+        /// <item><b>RE 引擎</b>（生化危机9 / 识质存在）：MOD 列表上方的提示条 + <see cref="ReEnginePlacementRepairService"/>。
+        /// 它要做的比"重新部署"多 —— 改正包里记的安装位置、撤掉旧 MOD 目录名下没人管的文件、移走空包；
+        /// 通用修复只会按包里现有的（错的）位置重新部署一遍，修不好还会和提示条各弹各的。</item>
+        /// <item><b>其余游戏</b>：通用的落位检测（<see cref="DeploymentDriftDetector"/>）+ 启动时的一键修复弹窗。</item>
+        /// </list>
+        /// </summary>
+        public static bool UsesEnginePlacementRepair(EngineType engine) => engine == EngineType.REEngine;
+
         /// <summary>
         /// 检查「已装的 MOD 是否都在游戏会读取的位置」。
         ///
@@ -67,6 +83,8 @@ namespace UEModManager.Services
         {
             var empty = new InstallPlacementReport(new DeploymentDrift([], [], []), []);
             if (_viewBuilder == null || _stateStore == null) return empty;
+            // RE 游戏的装错位置归专用修复管：这里恒报"无"，启动弹窗与通用体检项因此都不会出现
+            if (UsesEnginePlacementRepair(_gameConfig.CurrentEngineType)) return empty;
             try
             {
                 var snapshot = _viewBuilder.DescribePlacement();
@@ -117,14 +135,20 @@ namespace UEModManager.Services
                 CheckCurrentProfile(),
                 CheckSqliteDb(),
                 CheckBackupsDirectoryWritable(),
-                await CheckInstallPlacementItemAsync(),
             };
 
-            if (_gameConfig.CurrentEngineType == EngineType.REEngine)
+            // 「装错位置」同一款游戏只出一项：RE 走专用修复的检查，其余走通用的（见 UsesEnginePlacementRepair）
+            if (UsesEnginePlacementRepair(_gameConfig.CurrentEngineType))
             {
-                checks.AddRange(CheckReEngineLoader());
                 if (await CheckReEnginePlacementAsync() is { } placement) checks.Add(placement);
             }
+            else
+            {
+                checks.Add(await CheckInstallPlacementItemAsync());
+            }
+
+            if (_gameConfig.CurrentEngineType == EngineType.REEngine)
+                checks.AddRange(CheckReEngineLoader());
 
             var report = new HealthReport { Checks = checks };
 
@@ -145,14 +169,14 @@ namespace UEModManager.Services
             {
                 var status = await _placementRepair.InspectAsync();
                 if (!status.NeedsRepair) return null;
-                return new("ReEngineModPlacement", HealthStatus.Warning,
+                return new(ReEnginePlacementCheckName, HealthStatus.Warning,
                     $"有 MOD 装在了游戏不会读取的位置（{status.MisplacedPackages} 个 MOD 位置不对，"
                     + $"{status.JunkPackages} 个只有说明文件，{status.StrandedFiles} 个文件留在旧 MOD 目录）",
                     "点 MOD 列表上方提示条里的「一键修复」：自动撤掉放错的文件，并按正确位置重新装好");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
             {
-                return new("ReEngineModPlacement", HealthStatus.Warning, "没能检查 MOD 的安装位置", ex.Message);
+                return new(ReEnginePlacementCheckName, HealthStatus.Warning, "没能检查 MOD 的安装位置", ex.Message);
             }
         }
 
