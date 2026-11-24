@@ -8,6 +8,18 @@
 同时合并了 v2.1.4 的容器解析与引擎接缝修复（影之刃零冲突检测、pak/utoc 旧格式、RE 引擎安装锚点与 `.lua` 落位、导入向导按引擎给扩展名等，详见下方 v2.1.4 一节）。
 以及 v2.1.5 的全部修复（临时数据不再占满 C 盘、影之刃零 UE4SS 脚本 MOD 落位与一键修复、Steam 游戏交给 Steam 启动且启动结果如实显示、BepInEx / WTF 锚点大小写，详见下方 v2.1.5 一节）。
 
+**游戏自动搜索**
+- 自动搜索改读 Steam 已安装清单（`libraryfolders.vdf` + `appmanifest_*.acf`）：按 appid > 安装目录名 > 标题整段匹配，装在任何一个 Steam 库里都能找到；原来的目录名搜索保留作兜底。识质存在、死亡搁浅2、杀戮尖塔2、暗黑破坏神4 此前没有目录名可拼，只能手动选目录。
+- 内置游戏定义收敛到 Core 的 `GameRegistry`（一条记录一款游戏：名字、英文名、引擎、图标、Steam appid、启动壳与本体分开时的目录约定）。新增内置游戏只在这里加一条，`GameRegistryGuardTests` 拦住第二张表。
+
+**启动（与 v2.1.5 的「经 Steam 启动」合并后的规则）**
+- 只有要启动的是游戏主程序时才交给 Steam。以下情形一律由管理器原样直接运行，启动中心也不给「改为通过 Steam 启动」：虚拟加载（老滚 / 2077 默认，由 AiVfsLauncher 拉起游戏）、要运行的是加载器（装了 SKSE 的老滚运行 `skse64_loader.exe`）、启动入口与参数由游戏规则指定（GTA5 的 `PlayGTAV.exe -nobattleye`）。判定在 Core 的 `LaunchTargetPolicy`。
+- 「启动成功」同样以看到游戏进程为准；加载器拉起游戏后自己退出属于正常交接。
+
+**「MOD 装错了位置」两套修复的分工**
+- RE 引擎游戏（生化危机9 / 识质存在）只走 MOD 列表上方提示条的一键修复（`ReEnginePlacementRepairService`）；其余游戏走通用的落位检测 + 启动时的修复弹窗。同一款游戏不会两套同时出现（`HealthCheckService.UsesEnginePlacementRepair`）。
+- 图片归属只有一条规则：保留安装布局的包里，带目录的图片是 MOD 的资源、要装进游戏（`reframework/images/*.png`、UE4SS MOD 的贴图）；只有包根上的图片才是预览图。
+
 **新增内置游戏：生化危机9 / 识质存在（RE 引擎）**
 - 引擎 `REEngine`，布局规则见 `ReEngineModLayout`：`.pak` 进 REFramework 的 `pak_mods/`（由 REFramework 自动排在官方补丁号之后，不用改名、不用排号，游戏更新新增官方补丁也不会被 MOD 顶掉）；`natives/` 松散资源原样落游戏根；`.lua` 脚本进 `reframework/autorun/`。
 - Fluffy 的 `modinfo.ini` 多选项包按 MOD 根切分（不再把互斥选项并成一个包）；带版本号的松散资源（`.tex.241106027`）不带 `natives/…` 路径时拒收。
