@@ -350,6 +350,75 @@ public sealed class Ue4ssInstallEndToEndTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => f.Loader.DownloadAsync(github.Release, null));
     }
 
+    /// <summary>
+    /// 真实联网：查 UE4SS 最新正式版 → 下载 → 校验 → 导入 → 部署到临时目录 → 检测为已安装。
+    /// 默认不跑（CI 与离线环境不该因为 GitHub 连不上而失败），设置环境变量 <c>UE4SS_NETWORK_TEST=1</c> 时启用。
+    /// </summary>
+    [Fact]
+    public async Task 真实网络_最新正式版能下载校验并装成已安装()
+    {
+        if (Environment.GetEnvironmentVariable("UE4SS_NETWORK_TEST") != "1") return;
+
+        var f = await OpenAsync(new RealNetwork());
+        var release = await f.Loader.GetLatestReleaseAsync();
+        Assert.NotNull(release);
+        Assert.True(Ue4ssLoader.IsStandardAssetName(release!.AssetName), release.AssetName);
+
+        var archive = await f.Loader.DownloadAsync(release, null);
+        try
+        {
+            var package = await ImportOneAsync(f, archive);
+            await EnableAndDeployAsync(f, package);
+        }
+        finally
+        {
+            f.Loader.DiscardDownload(archive);
+        }
+
+        var detection = f.Loader.Detect()!;
+        Assert.Equal(Ue4ssInstallState.Installed, detection.State);
+        Assert.NotNull(f.Loader.FindManagedPackage());
+        Assert.True(Directory.Exists(Path.Combine(BinaryDir, detection.ScriptModsDirectory)));
+    }
+
+    /// <summary>
+    /// 拿真实的官方压缩包（任意版本）走一遍「拖进来 → 导入 → 部署 → 检测」。默认不跑；
+    /// 把环境变量 <c>UE4SS_SAMPLE_ARCHIVES</c> 指到一个放着这些 zip 的文件夹时启用（不联网）。
+    /// </summary>
+    [Fact]
+    public async Task 真实压缩包_各版本拖入后都识别为已安装_脚本MOD落在它读的目录()
+    {
+        var samples = Environment.GetEnvironmentVariable("UE4SS_SAMPLE_ARCHIVES");
+        if (string.IsNullOrWhiteSpace(samples) || !Directory.Exists(samples)) return;
+
+        foreach (var zip in Directory.EnumerateFiles(samples, "*.zip"))
+        {
+            var f = await OpenAsync();
+            var mod = await ImportOneAsync(f, CreateZip("CoolMod", [@"CoolMod\Scripts\main.lua"]));
+            await EnableAndDeployAsync(f, mod);
+            var runtime = await ImportOneAsync(f, zip);
+            await EnableAndDeployAsync(f, runtime);
+
+            var detection = f.Loader.Detect()!;
+            Assert.True(detection.IsInstalled, $"{Path.GetFileName(zip)}: {detection}");
+            Assert.True(File.Exists(Path.Combine(BinaryDir, detection.ScriptModsDirectory, "mods.txt")), Path.GetFileName(zip));
+            Assert.True(File.Exists(Path.Combine(BinaryDir, detection.ScriptModsDirectory, "CoolMod", "Scripts", "main.lua")),
+                $"{Path.GetFileName(zip)}: 脚本 MOD 没落在 {detection.ScriptModsDirectory}");
+            Assert.Equal(runtime.PackageKey, f.Loader.FindManagedPackage()?.PackageKey);
+
+            // 换下一个版本前把这一份撤干净
+            await f.Profiles.SetPackageEnabledFlagAsync(runtime.PackageKey, false);
+            await f.Profiles.SetPackageEnabledFlagAsync(mod.PackageKey, false);
+            Assert.Equal(DeploymentStatus.Committed, (await f.DeployAsync()).Status);
+            Assert.Equal(Ue4ssInstallState.NotInstalled, f.Loader.Detect()!.State);
+        }
+    }
+
+    private sealed class RealNetwork : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new();
+    }
+
     [Fact]
     public void VerifyArchive_压缩包里有越界路径_拒收()
     {
@@ -413,7 +482,7 @@ public sealed class Ue4ssInstallEndToEndTests : IDisposable
         return buffer.ToArray();
     }
 
-    private async Task<Fixture> OpenAsync(FakeGitHub? github = null, string gameName = GameName)
+    private async Task<Fixture> OpenAsync(IHttpClientFactory? github = null, string gameName = GameName)
     {
         Directory.CreateDirectory(BinaryDir);
         File.WriteAllText(Path.Combine(BinaryDir, "SB-Win64-Shipping.exe"), "ORIGINAL");
@@ -426,7 +495,7 @@ public sealed class Ue4ssInstallEndToEndTests : IDisposable
         ResolvedViewBuilder Views, DeploymentPlanner Planner, DeploymentService Deployment, DeploymentStateStore State,
         Ue4ssService Loader, Func<MainViewModel> CreateMain)
     {
-        public static async Task<Fixture> OpenAsync(string root, string gameName, string gamePath, string modPath, FakeGitHub github)
+        public static async Task<Fixture> OpenAsync(string root, string gameName, string gamePath, string modPath, IHttpClientFactory github)
         {
             var data = Path.Combine(root, "Data");
             var store = new ObjectStore(NullLogger<ObjectStore>.Instance, Path.Combine(root, "Repository"));

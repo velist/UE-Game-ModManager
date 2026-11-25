@@ -61,10 +61,14 @@ namespace UEModManager.Services
         /// 一键安装的、玩家把官方压缩包拖进来的、MOD 整合包里自带的都算。
         /// </summary>
         public Package? FindManagedPackage()
-            => _repository.GetAllPackages()
-                .Where(IsRuntimePackage)
+        {
+            // 规则里的脚本 MOD 目录要探测磁盘，取一次给所有包用
+            var rules = _gameConfig.CurrentInstallLayoutRules;
+            return _repository.GetAllPackages()
+                .Where(package => IsRuntimePackage(package, rules))
                 .OrderByDescending(p => p.ImportedAt)
                 .FirstOrDefault();
+        }
 
         /// <summary>
         /// 当前方案里已启用的脚本 MOD（UE4SS 的 Lua / C++ MOD）文件夹名。空表示这位玩家用不上 UE4SS，不要打扰他。
@@ -164,10 +168,9 @@ namespace UEModManager.Services
         public void DiscardDownload(string? archivePath)
             => LoaderDownload.Discard(DownloadRoot, archivePath, _logger);
 
-        private bool IsRuntimePackage(Package package)
+        private static bool IsRuntimePackage(Package package, InstallLayoutRules rules)
         {
             if (package.Kind == PackageKind.Mod || !string.IsNullOrWhiteSpace(package.TargetRootPath)) return false;
-            var rules = _gameConfig.CurrentInstallLayoutRules;
             var paths = NormalizedPaths(package, rules);
             return InstallLayoutNormalizer.IsLoaderRuntime(paths, rules) && Ue4ssLoader.Detect(paths).IsInstalled;
         }
