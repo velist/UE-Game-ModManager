@@ -3,7 +3,6 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -73,7 +72,7 @@ namespace UEModManager.Services
         {
             try
             {
-                using var client = CreateClient(TimeSpan.FromSeconds(20));
+                using var client = CreateClient(LoaderDownload.LookupTimeout);
                 using var request = new HttpRequestMessage(HttpMethod.Get, REFrameworkLoader.ReleasesApiUrl);
                 request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
                 using var response = await client.SendAsync(request, cancellationToken);
@@ -109,27 +108,18 @@ namespace UEModManager.Services
             Directory.CreateDirectory(dir);
             var target = Path.Combine(dir, $"REFramework {release.DisplayVersion}.zip");
 
-            Exception? lastError = null;
-            foreach (var (url, octet) in new[] { (release.AssetApiUrl, true), (release.BrowserDownloadUrl, false) })
+            var sources = new[] { (release.AssetApiUrl, true), (release.BrowserDownloadUrl, false) }
+                .Where(source => REFrameworkLoader.IsOfficialUrl(source.Item1));
+            var lastError = await LoaderDownload.TryDownloadAsync(
+                _httpFactory, nameof(REFrameworkService), sources, target, release.Size,
+                path => LoaderDownload.VerifyDigest(path, release.Size, release.Sha256), progress, _logger, cancellationToken);
+            if (lastError == null)
             {
-                if (!REFrameworkLoader.IsOfficialUrl(url)) continue;
-                try
-                {
-                    await DownloadFileAsync(url, octet, target, release.Size, progress, cancellationToken);
-                    Verify(target, release);
-                    _logger.LogInformation("REFramework {Version} 下载完成并通过校验: {Path}", release.DisplayVersion, target);
-                    return target;
-                }
-                catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException
-                                               || (ex is TaskCanceledException && !cancellationToken.IsCancellationRequested))
-                {
-                    lastError = ex;
-                    _logger.LogWarning(ex, "从 {Url} 下载 REFramework 失败，尝试下一个地址", url);
-                    TryDelete(target);
-                }
+                _logger.LogInformation("REFramework {Version} 下载完成并通过校验: {Path}", release.DisplayVersion, target);
+                return target;
             }
 
-            TryDeleteDirectory(dir);
+            LoaderDownload.TryDeleteDirectory(dir, _logger);
             throw new InvalidOperationException(
                 "下载 REFramework 失败，可能是网络连不上 GitHub。可以稍后再试，或手动从 github.com/praydog/REFramework-nightly 下载 REFramework.zip 后拖进管理器导入。",
                 lastError);
@@ -187,62 +177,11 @@ namespace UEModManager.Services
             }
         }
 
-        private async Task DownloadFileAsync(
-            string url, bool octetStream, string target, long expectedSize,
-            IProgress<double>? progress, CancellationToken cancellationToken)
-        {
-            using var client = CreateClient(TimeSpan.FromMinutes(10));
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            if (octetStream) request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/octet-stream"));
-
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            response.EnsureSuccessStatusCode();
-
-            var total = response.Content.Headers.ContentLength ?? expectedSize;
-            await using var source = await response.Content.ReadAsStreamAsync(cancellationToken);
-            await using var output = File.Create(target);
-
-            var buffer = new byte[81920];
-            long written = 0;
-            int read;
-            while ((read = await source.ReadAsync(buffer, cancellationToken)) > 0)
-            {
-                await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                written += read;
-                if (total > 0) progress?.Report(Math.Min(1.0, (double)written / total));
-            }
-        }
-
-        private static void Verify(string path, REFrameworkRelease release)
-        {
-            var info = new FileInfo(path);
-            if (release.Size > 0 && info.Length != release.Size)
-                throw new InvalidDataException($"文件大小不符：期望 {release.Size}，实际 {info.Length}");
-
-            if (release.Sha256 == null) return;
-            using var stream = File.OpenRead(path);
-            var actual = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
-            if (actual != release.Sha256)
-                throw new InvalidDataException("文件校验失败（sha256 不符），下载内容可能损坏或被篡改");
-        }
-
         private HttpClient CreateClient(TimeSpan timeout)
-        {
-            var client = _httpFactory.CreateClient(nameof(REFrameworkService));
-            client.Timeout = timeout;
-            // GitHub API 要求带 User-Agent
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("UEModManager");
-            return client;
-        }
+            => LoaderDownload.CreateClient(_httpFactory, nameof(REFrameworkService), timeout);
 
         private static bool IsRootFile(string? relativePath, string fileName)
             => string.Equals(relativePath, fileName, StringComparison.OrdinalIgnoreCase);
-
-        private static void TryDelete(string path)
-        {
-            try { if (File.Exists(path)) File.Delete(path); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        }
 
         /// <summary>下载落脚处：系统临时目录下本程序自己的一块。</summary>
         private static string DownloadRoot => Path.Combine(Path.GetTempPath(), "UEModManager", "REFramework");
@@ -253,29 +192,6 @@ namespace UEModManager.Services
         /// 只删 <see cref="DownloadRoot"/> 下面的东西——传进来别处的路径一概不动。
         /// </summary>
         public void DiscardDownload(string? archivePath)
-        {
-            if (string.IsNullOrWhiteSpace(archivePath)) return;
-            try
-            {
-                var dir = Path.GetDirectoryName(Path.GetFullPath(archivePath));
-                var root = Path.GetFullPath(DownloadRoot);
-                if (dir == null
-                    || !string.Equals(Path.GetDirectoryName(dir), root, StringComparison.OrdinalIgnoreCase)) return;
-                TryDeleteDirectory(dir);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-            {
-                _logger.LogDebug(ex, "清理下载临时目录失败: {Path}", archivePath);
-            }
-        }
-
-        private void TryDeleteDirectory(string dir)
-        {
-            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _logger.LogDebug(ex, "清理下载临时目录失败: {Dir}", dir);
-            }
-        }
+            => LoaderDownload.Discard(DownloadRoot, archivePath, _logger);
     }
 }
