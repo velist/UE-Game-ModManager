@@ -25,7 +25,14 @@ namespace UEModManager.Services.Import
     /// <param name="HasFile">某个文件名是否已在游戏根，或已在管理器的 MOD 库里。</param>
     public sealed record ImportEnvironment(
         EngineType Engine, bool IsGta5Enhanced, bool HasREFramework, bool LooseFileLoaderDisabled,
-        Func<string, bool> HasFile);
+        Func<string, bool> HasFile)
+    {
+        /// <summary>UE 游戏里 UE4SS 没装或装残了（玩家对这款游戏选过「不再提示」时由调用方传 false）。</summary>
+        public bool Ue4ssMissing { get; init; }
+
+        /// <summary>当前游戏的安装归位规则，用来认出这批文件里有没有 UE4SS 的脚本 MOD。</summary>
+        public InstallLayout.InstallLayoutRules ScriptModRules { get; init; } = InstallLayout.InstallLayoutRules.Empty;
+    }
 
     /// <summary>
     /// 导入预览的展示规则（纯函数）：每个文件"装到哪里"的白话说明，以及导入前要满足的前置条件。
@@ -36,6 +43,7 @@ namespace UEModManager.Services.Import
     public static class ImportPreviewRules
     {
         public const string PrerequisiteREFramework = "reframework";
+        public const string PrerequisiteUe4ss = "ue4ss";
         public const string PrerequisiteLooseFileLoader = "loose-file-loader";
         public const string PrerequisiteGta5ArchiveLoader = "gta5-archive-loader";
         public const string PrerequisiteScriptHookV = "gta5-scripthookv";
@@ -152,6 +160,23 @@ namespace UEModManager.Services.Import
 
             switch (environment.Engine)
             {
+                case EngineType.UnrealEngine:
+                {
+                    // 只有脚本 MOD（Lua / C++）用得上 UE4SS；pak、配置不提示。
+                    // 这批文件自己带着 UE4SS 本体时 ScriptModNames 给空（整批算加载器本体），同样不提示。
+                    if (environment.Ue4ssMissing
+                        && Loaders.Ue4ssLoader.ScriptModNames(
+                            targets.Where(t => t.Kind != PackageKind.Mod).Select(t => t.RelativeTargetPath),
+                            environment.ScriptModRules).Count > 0)
+                    {
+                        result.Add(new(PrerequisiteUe4ss,
+                            "没有安装 UE4SS，脚本 MOD 要靠它加载",
+                            "点「一键安装」自动下载安装官方通用版，也可以先导入，之后在主界面安装。部分游戏需要 MOD 作者指定的版本，以 MOD 说明为准。",
+                            true));
+                    }
+                    break;
+                }
+
                 case EngineType.REEngine:
                 {
                     if (!environment.HasREFramework && !Has("dinput8.dll"))

@@ -1585,6 +1585,8 @@ namespace UEModManager
                 Owner = this, FilePaths = filesToImport.ToList(),
                 // 预览里缺 REFramework 时的「一键安装」，走与状态条同一套流程
                 InstallREFramework = owner => InstallREFrameworkAsync(owner),
+                // UE 游戏导入脚本 MOD 而没装 UE4SS 时同理
+                InstallUe4ss = owner => InstallUe4ssAsync(owner),
             };
 
             if (confirmDlg.ShowDialog() == true && confirmDlg.ImportResults != null)
