@@ -36,6 +36,9 @@ namespace UEModManager.Views
         /// <summary>一键安装 REFramework（由主窗口提供，参数是提示框挂靠的窗口）。</summary>
         public Func<Window, Task<bool>>? InstallREFramework { get; set; }
 
+        /// <summary>一键安装 UE4SS（由主窗口提供，参数是提示框挂靠的窗口）。</summary>
+        public Func<Window, Task<bool>>? InstallUe4ss { get; set; }
+
         private async Task StartPreviewAsync()
         {
             Closed += (_, _) =>
@@ -172,13 +175,20 @@ namespace UEModManager.Views
                     .Select(a => Path.GetFileName(a.RelativeTargetPath)),
                 StringComparer.OrdinalIgnoreCase);
 
+            // UE4SS：没装或装残了才提示；玩家对这款游戏选过「不再提示」就不再提
+            var ue4ss = (Application.Current as App)?.ServiceProvider?.GetService<Ue4ssService>()?.Detect();
             return new ImportEnvironment(
                 _gameConfig.CurrentEngineType,
                 Gta5Game.TryGetEdition(_gameConfig.CurrentGameName, out var edition) && edition == Gta5Edition.Enhanced,
                 loader?.Detect()?.State == REFrameworkInstallState.Installed,
                 loader?.IsLooseFileLoaderDisabled() == true,
                 name => library.Contains(name)
-                        || (!string.IsNullOrEmpty(gameRoot) && File.Exists(Path.Combine(gameRoot, name))));
+                        || (!string.IsNullOrEmpty(gameRoot) && File.Exists(Path.Combine(gameRoot, name))))
+            {
+                Ue4ssMissing = ue4ss is { IsInstalled: false }
+                               && !UiPreferences.LoadUe4ssPromptSuppressed(_gameConfig.CurrentGameName),
+                ScriptModRules = _gameConfig.CurrentInstallLayoutRules,
+            };
         }
 
         // ─── 卡片 ───
@@ -275,6 +285,8 @@ namespace UEModManager.Views
             {
                 ImportPreviewRules.PrerequisiteREFramework when InstallREFramework != null =>
                     async () => await InstallREFramework(this),
+                ImportPreviewRules.PrerequisiteUe4ss when InstallUe4ss != null =>
+                    async () => await InstallUe4ss(this),
                 ImportPreviewRules.PrerequisiteLooseFileLoader => () =>
                 {
                     (Application.Current as App)?.ServiceProvider?.GetService<REFrameworkService>()?.EnableLooseFileLoader();
@@ -286,7 +298,7 @@ namespace UEModManager.Views
 
             var button = new Button
             {
-                Content = prerequisite.Id == ImportPreviewRules.PrerequisiteREFramework
+                Content = prerequisite.Id is ImportPreviewRules.PrerequisiteREFramework or ImportPreviewRules.PrerequisiteUe4ss
                     ? UiText.Get("一键安装") : UiText.Get("一键开启"),
                 Style = (Style)FindResource("CyberPrimaryButton"),
                 Padding = new Thickness(14, 4, 14, 4), VerticalAlignment = VerticalAlignment.Center,

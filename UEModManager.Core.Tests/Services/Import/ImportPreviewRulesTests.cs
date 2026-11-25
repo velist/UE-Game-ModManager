@@ -59,6 +59,47 @@ public class ImportPreviewRulesTests
             [(PackageKind.Plugin, "dinput8.dll"), (PackageKind.Plugin, "reframework_revision.txt")]));
     }
 
+    private static ImportEnvironment UeEnv(bool ue4ssMissing)
+        => Env(EngineType.UnrealEngine) with
+        {
+            Ue4ssMissing = ue4ssMissing,
+            ScriptModRules = UEModManager.Core.Tests.Services.Loaders.Ue4ssLoaderTests.UnrealRules,
+        };
+
+    [Fact]
+    public void UE_导入脚本MOD而没装UE4SS_提示一键安装_并说明版本以MOD说明为准()
+    {
+        var missing = Assert.Single(ImportPreviewRules.CheckPrerequisites(UeEnv(ue4ssMissing: true),
+            [(PackageKind.Plugin, P("ue4ss", "Mods", "CoolMod", "Scripts", "main.lua"))]));
+
+        Assert.Equal(ImportPreviewRules.PrerequisiteUe4ss, missing.Id);
+        Assert.True(missing.CanAutoFix);
+        Assert.Contains("以 MOD 说明为准", missing.Detail);
+
+        // 老式结构的 MOD 目录同样认
+        Assert.Single(ImportPreviewRules.CheckPrerequisites(UeEnv(ue4ssMissing: true),
+            [(PackageKind.Plugin, P("Mods", "CoolMod", "dlls", "main.dll"))]));
+    }
+
+    [Fact]
+    public void UE_只有pak或配置_或者已经装了UE4SS_不打扰()
+    {
+        Assert.Empty(ImportPreviewRules.CheckPrerequisites(UeEnv(ue4ssMissing: true),
+            [(PackageKind.Mod, "x.pak"), (PackageKind.Config, "Engine.ini"), (PackageKind.Plugin, "version.dll")]));
+        Assert.Empty(ImportPreviewRules.CheckPrerequisites(UeEnv(ue4ssMissing: false),
+            [(PackageKind.Plugin, P("ue4ss", "Mods", "CoolMod", "Scripts", "main.lua"))]));
+    }
+
+    [Fact]
+    public void UE_这批文件自己带着UE4SS本体_不提示()
+    {
+        Assert.Empty(ImportPreviewRules.CheckPrerequisites(UeEnv(ue4ssMissing: true),
+        [
+            (PackageKind.Plugin, "dwmapi.dll"), (PackageKind.Plugin, P("ue4ss", "UE4SS.dll")),
+            (PackageKind.Plugin, P("ue4ss", "Mods", "BPModLoaderMod", "Scripts", "main.lua")),
+        ]));
+    }
+
     [Fact]
     public void 生化危机_natives且LooseFileLoader关着时提示开启()
     {

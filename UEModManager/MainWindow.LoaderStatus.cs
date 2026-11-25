@@ -20,7 +20,7 @@ namespace UEModManager
     /// </summary>
     public partial class MainWindow
     {
-        private enum LoaderAction { None, Install, Update, RepairPlacement }
+        private enum LoaderAction { None, Install, Update, RepairPlacement, InstallUe4ss }
 
         private LoaderAction _loaderAction;
         private bool _loaderBusy;
@@ -146,6 +146,9 @@ namespace UEModManager
         {
             if (_loaderBusy) return;
 
+            // UE 游戏：加载器是 UE4SS，状态条与小标记共用同一套控件（见 MainWindow.Ue4ssStatus.cs）
+            if (RefreshUe4ssStatus()) return;
+
             var service = LoaderService;
             var detection = service?.Detect();
             if (service == null || detection == null)
@@ -153,6 +156,7 @@ namespace UEModManager
                 HideLoaderUi();
                 return;
             }
+            LoaderReadyText.Text = UiText.Get("REFramework 已就绪");
 
             _ = InspectPlacementAsync();
             var placementBar = ShowPlacementRepairBar();
@@ -221,6 +225,8 @@ namespace UEModManager
             LoaderStatusTitle.Text = title;
             LoaderStatusNotes.Text = notes;
             LoaderInstallButton.Content = buttonText;
+            // 「不再提示」只属于 UE4SS 的安装提示，由它自己在显示后打开
+            LoaderNeverButton.Visibility = Visibility.Collapsed;
             LoaderStatusBar.BorderBrush = (System.Windows.Media.Brush)FindResource(
                 action == LoaderAction.Update ? "StatusGreenBrush" : "ConfigAmberBrush");
             LoaderStatusBar.Visibility = dismissed ? Visibility.Collapsed : Visibility.Visible;
@@ -230,6 +236,7 @@ namespace UEModManager
         {
             _loaderAction = LoaderAction.None;
             LoaderStatusBar.Visibility = Visibility.Collapsed;
+            LoaderNeverButton.Visibility = Visibility.Collapsed;
         }
 
         private void HideLoaderUi()
@@ -293,6 +300,11 @@ namespace UEModManager
             if (_loaderAction == LoaderAction.RepairPlacement)
             {
                 await RepairPlacementAsync();
+                return;
+            }
+            if (_loaderAction == LoaderAction.InstallUe4ss)
+            {
+                await InstallUe4ssAsync(this);
                 return;
             }
             await InstallREFrameworkAsync(this, update: _loaderAction == LoaderAction.Update);

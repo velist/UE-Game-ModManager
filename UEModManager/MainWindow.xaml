@@ -748,7 +748,7 @@
                                        Foreground="{StaticResource Text100Brush}" FontSize="24" FontWeight="Bold"
                                        VerticalAlignment="Center" />
 
-                            <!-- RE 引擎：REFramework 已就绪时的小标记（没装 / 有新版时改由下方状态条提示） -->
+                            <!-- 加载器已就绪时的小标记（REFramework / UE4SS，文字由代码按游戏设置；没装时改由下方状态条提示） -->
                             <Border x:Name="LoaderReadyChip" Visibility="Collapsed" Margin="16,0,0,0" VerticalAlignment="Center"
                                     CornerRadius="10" Padding="10,4" Background="#80181818"
                                     BorderBrush="{StaticResource CyberBorderBrush}" BorderThickness="1">
@@ -888,8 +888,8 @@
                     </Grid>
                 </Border>
 
-                <!-- RE 引擎加载器状态条：只在生化危机等 RE 引擎游戏出现。
-                     没装 REFramework 时 MOD 部署得再对也不生效，所以放在列表正上方、一键解决；
+                <!-- 加载器状态条：RE 引擎游戏的 REFramework，以及 UE 游戏启用了脚本 MOD 时的 UE4SS。
+                     没装加载器时 MOD 部署得再对也不生效，所以放在列表正上方、一键解决；
                      样式与「新版本提示条」一致。 -->
                 <Border x:Name="LoaderStatusBar" DockPanel.Dock="Top" Visibility="Collapsed"
                         Margin="32,4,32,4" Padding="16,10" CornerRadius="12"
@@ -905,6 +905,10 @@
                                        TextWrapping="Wrap" Margin="0,3,0,0"/>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <!-- 只在 UE4SS 的安装提示上出现：有的游戏要用 MOD 作者定制的版本，玩家可以按游戏关掉这条提示 -->
+                            <Button x:Name="LoaderNeverButton" Content="{loc:Text '我已自行安装，不再提示'}" Visibility="Collapsed"
+                                    Style="{StaticResource CyberSecondaryButton}" Margin="0,0,8,0" Padding="14,6"
+                                    Click="LoaderNever_Click"/>
                             <Button x:Name="LoaderLaterButton" Content="{loc:Text '稍后'}" Style="{StaticResource CyberSecondaryButton}"
                                     Margin="0,0,8,0" Padding="14,6" Click="LoaderLater_Click"/>
                             <Button x:Name="LoaderInstallButton" Content="{loc:Text '一键安装'}" Style="{StaticResource CyberPrimaryButton}"
