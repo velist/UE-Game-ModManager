@@ -102,6 +102,7 @@ namespace UEModManager
                 _vm = sp.GetRequiredService<MainViewModel>();
                 DataContext = _vm;
                 _vm.ConfirmReleaseModifiedFiles = ConfirmReleaseModifiedFiles;
+                InitializeDiskRefresh();
                 // 列表整体重建（刷新、换分类 / 类型 / 搜索）时让卡片逐张入场；普通增删不触发
                 _vm.ModList.Mods.CollectionChanged += (_, e) =>
                 {
@@ -266,6 +267,9 @@ namespace UEModManager
 
                 // 首次使用引导排在所有启动检查之后，等列表渲染完再开始
                 _ = Dispatcher.BeginInvoke(StartOnboardingIfNeeded, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+
+                // 顶部推广条（每天最多一次，到期自动下线）排在最后：见 MainWindow.PromoBar.cs
+                SchedulePromoBar();
             }
             catch (Exception ex)
             {
@@ -1908,6 +1912,7 @@ namespace UEModManager
         /// <summary>Esc 收起详情面板（面板开着时才有反应，不抢其它 Esc 用途）。</summary>
         private void MainWindow_KeyDown(object sender, KeyEventArgs e)
         {
+            if (HandleRefreshShortcut(e)) return;
             if (e.Key == Key.Escape && _vm.IsDetailPanelOpen)
             {
                 _vm.IsDetailPanelOpen = false;

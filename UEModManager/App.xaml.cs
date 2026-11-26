@@ -386,6 +386,9 @@ namespace UEModManager
                     services.AddSingleton<ReEnginePlacementRepairService>();
                     services.AddSingleton<HealthCheckService>();
 
+                    // 「刷新」：把记着的东西和磁盘对一遍（仓库源文件、游戏目录里装好的文件）
+                    services.AddSingleton<DiskReconcileService>();
+
                     // Phase 12: Profile lock 导出/导入
                     services.AddSingleton<ProfileLockService>();
 
@@ -394,6 +397,10 @@ namespace UEModManager
 
                     // 首次运行时引导用户挑一个包仓库位置（默认在系统盘，而仓库可能几十 GB）
                     services.AddSingleton<RepositorySetupService>();
+
+                    // 主窗口顶部的推广条（每天最多一次，到期自动下线）。不联网、不统计，
+                    // 时钟与活动来源都用默认值；写成工厂是为了不让容器去猜那几个可选的委托参数。
+                    services.AddSingleton(_ => new PromoBarService());
 
                     // 更新检查 + 匿名用量统计（注册数 / 在线数）。
                     //
